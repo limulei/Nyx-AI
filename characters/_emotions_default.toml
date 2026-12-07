@@ -1,0 +1,96 @@
+# Nyx 全域預設情緒配方、別名降級表與段內停頓規則（SSOT）
+# 檔名以底線 `_` 開頭，CharacterRegistry 掃描角色卡時會自動識別為全域預設檔而非角色卡。
+
+[defaults]
+idle_reset_delay_ms = 30000    # 對齊 Live2D 兩段式慢速餘韻退回（30 秒）
+motion_cooldown_ms = 3500      # 肢體動作冷卻防洗頻
+default_tts_slot = "calm"      # 未知情緒之最終預設 TTS 參考音槽位
+
+[pause_rules]
+weak_punct_ms = 175            # 逗號／頓號軟切點（150~200ms）
+strong_punct_ms = 320          # 句號／問號／驚嘆號（280~350ms）
+emotion_shift_ms = 380         # 段內劇烈情緒反轉停頓（320~450ms）
+crossfade_ms = 22              # 前端 Web Audio 跨句淡入淡出（15~30ms）
+sharp_shift_vad_threshold = 0.7
+
+# 全域別名降級表（一律小寫比對）
+[aliases]
+normal = "neutral"
+calm = "neutral"
+default = "neutral"
+joy = "happy"
+smile = "happy"
+cheerful = "happy"
+annoyed = "angry"
+mad = "angry"
+upset = "sad"
+depressed = "sad"
+embarrassed = "shy"
+blush = "shy"
+surprise = "surprised"
+amazed = "surprised"
+think = "thinking"
+
+# 全域標準核心配方（供各角色繼承與未知角色降級）
+[recipes.neutral]
+expression = ""
+fallback_expression = ""
+motion = ""
+vad = [0.0, 0.0, 0.0]
+attack_speed = 1.0
+tts_slot = "calm"
+au_delta = {}
+
+[recipes.happy]
+expression = "happy"
+fallback_expression = ""
+motion = "nod"
+vad = [0.80, 0.50, 0.15]
+attack_speed = 1.2
+tts_slot = "happy"
+au_delta = { ParamAngleY = 3.0 }
+
+[recipes.sad]
+expression = "sad"
+fallback_expression = ""
+motion = ""
+vad = [-0.50, -0.35, -0.30]
+attack_speed = 0.8
+tts_slot = "sad"
+au_delta = { ParamAngleY = -4.0, ParamBodyAngleY = -2.0 }
+
+[recipes.angry]
+expression = "angry"
+fallback_expression = ""
+motion = ""
+vad = [-0.65, 0.70, 0.55]
+attack_speed = 1.4
+tts_slot = "angry"
+au_delta = { ParamBrowLAngle = -0.35, ParamBrowRAngle = -0.35 }
+
+[recipes.surprised]
+expression = "surprised"
+fallback_expression = ""
+motion = ""
+vad = [0.05, 0.85, -0.30]
+attack_speed = 1.8
+tts_slot = "surprised"
+au_delta = { ParamAngleY = 4.0, ParamBodyAngleY = -3.0 }
+
+[recipes.shy]
+expression = "shy"
+fallback_expression = ""
+motion = ""
+vad = [0.30, 0.35, -0.55]
+attack_speed = 1.0
+tts_slot = "shy"
+au_delta = { ParamEyeBallX = -0.30, ParamAngleZ = -5.0 }
+
+[recipes.thinking]
+expression = "thinking"
+fallback_expression = ""
+motion = ""
+vad = [-0.05, 0.15, 0.30]
+attack_speed = 1.0
+tts_slot = "calm"
+au_delta = { ParamBrowLAngle = -0.20, ParamBrowRAngle = -0.20 }

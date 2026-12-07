@@ -1,0 +1,30 @@
+# 版本控制與虛擬環境
+.git
+.gitignore
+.gitattributes
+.venv
+venv
+__pycache__
+*.py[cod]
+
+# 機密與執行期資料（一律改由 docker-compose 掛載，嚴禁打包進映像）
+.env
+.env.secrets
+.env.*
+data/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite*
+*_report.json
+
+# 測試、開發快取與編輯器檔
+tests/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.vscode/
+.idea/
+AGENTS.md
+GEMINI.md
+PROGRESS.md

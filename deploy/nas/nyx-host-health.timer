@@ -1,0 +1,11 @@
+[Unit]
+Description=Run Nyx read-only NAS host health snapshot hourly (at :05, right after Sanoid)
+
+[Timer]
+OnCalendar=*:05:00
+Persistent=true
+AccuracySec=1min
+Unit=nyx-host-health.service
+
+[Install]
+WantedBy=timers.target

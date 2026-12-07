@@ -1,0 +1,9 @@
+[Unit]
+Description=Collect read-only ZFS, Sanoid, and SMARTD health snapshot for Nyx
+After=zfs.target smartd.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /srv/docker/compose/nyx/deploy/nas/collect_host_health.py /srv/docker/appdata/nyx/data/host_health.json
+Nice=19
+IOSchedulingClass=idle

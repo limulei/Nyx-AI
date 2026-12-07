@@ -1,0 +1,36 @@
+[Unit]
+Description=Nyx Herdr Bridge (Lightweight Host Bridge for AgentHost)
+Documentation=file:///srv/docker/compose/nyx/deploy/nas/README_BRIDGE.md
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=nyxuser
+Group=nyxuser
+WorkingDirectory=/srv/docker/compose/nyx
+
+# 實機 PATH：確保可找到 ~/.local/bin/herdr 與 ~/.npm-global/bin/{codex,pi}
+Environment="PATH=/home/nyxuser/.local/bin:/home/nyxuser/.npm-global/bin:/usr/local/bin:/usr/bin:/bin"
+
+# 非機密預設值（於 EnvironmentFile 改設為 docker0 172.17.0.1；嚴禁設為 0.0.0.0）
+Environment=PYTHONUNBUFFERED=1
+Environment=BRIDGE_BIND_HOST=127.0.0.1
+Environment=BRIDGE_PORT=18765
+Environment=HERDR_BIN=herdr
+
+# 受保護環境檔（請設 chmod 600、chown nyxuser:nyxuser，內含 AGENT_BRIDGE_TOKEN 與 BRIDGE_ALLOWED_CWDS）
+# 嚴禁將此檔案或任何金鑰加入 Git
+EnvironmentFile=/etc/nyx/herdr-bridge.env
+
+ExecStart=/usr/bin/python3 /srv/docker/compose/nyx/deploy/nas/herdr_bridge.py
+Restart=on-failure
+RestartSec=3
+
+# 輕量化資源上限與基本隔離
+MemoryMax=64M
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
