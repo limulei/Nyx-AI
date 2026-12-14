@@ -22,7 +22,7 @@ import logging
 import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from typing import Any, Protocol
 
 from nyx.core.long_term_memory import DailyLLMBudgetGuard, parse_json_object
@@ -35,7 +35,7 @@ from nyx.memory.external_store import (
     TrendTopicItem,
     normalize_trend_category,
 )
-from nyx.tools.web_tools import GeminiWebSearchClient
+from nyx.tools.web_tools import GeminiWebSearchClient, RawSearchHit, WebSearchService
 
 logger = logging.getLogger(__name__)
 
@@ -134,7 +134,7 @@ def parse_schedule_slots(spec: str) -> tuple[tuple[int, int], ...]:
 
 
 def parse_trend_categories(spec: str) -> tuple[TrendCategory, ...]:
-    """解析逗號分隔的分類字串。"""
+    """解析逗號分隔的分類字串（留空時回落預設三類）。"""
     cats: list[TrendCategory] = []
     for raw in re.split(r"[,;\s]+", spec.strip()):
         if not raw:
@@ -143,6 +143,181 @@ def parse_trend_categories(spec: str) -> tuple[TrendCategory, ...]:
         if cat not in cats:
             cats.append(cat)
     return tuple(cats) if cats else DEFAULT_TREND_CATEGORIES
+
+
+def parse_optional_trend_categories(spec: str) -> tuple[TrendCategory, ...]:
+    """解析選填的分類覆寫清單（留空回傳空 tuple，供 `TREND_RADAR_GEMINI_CATEGORIES` 使用）。"""
+    cats: list[TrendCategory] = []
+    for raw in re.split(r"[,;\s]+", (spec or "").strip()):
+        if not raw:
+            continue
+        cat = normalize_trend_category(raw)
+        if cat not in cats:
+            cats.append(cat)
+    return tuple(cats)
+
+
+_EXA_TREND_QUERIES: dict[TrendCategory, tuple[str, str]] = {
+    # (query, topic) — topic 僅允許 "general" 或 "news"
+    "tw_meme": ("台灣 Threads PTT Dcard 熱門迷因 流行梗 討論焦點", "general"),
+    "acg": ("anime VTuber gacha game trending news ACG 動漫 手遊 熱議", "news"),
+    "ai_tech": ("AI LLM model release open source developer tool announcement", "news"),
+    "general": ("台灣 熱門時事 網路話題 最新討論", "news"),
+}
+
+_EXA_TREND_EXTRACT_SYSTEM_PROMPT: str = (
+    "你是台灣繁體中文網路熱點整理編輯。請嚴格根據提供的即時搜尋素材，"
+    "提煉出 3~5 個最具討論度的最新話題，保留原始 url 與 published_at（YYYY-MM-DD）。\n"
+    '只輸出合法 JSON：{"items":[{"title":"精簡話題標題(20字內)","snippet":"50~80字背景、重點或笑點","url":"對應來源網址","published_at":"YYYY-MM-DD或空字串"}]}。'
+    "嚴禁腦補素材未提及的事件，不要加任何前言或註解。"
+)
+
+
+class ExaTrendCollector:
+    """以 Exa `/search`（硬鎖近 48~72 小時 `startPublishedDate`）＋ 整理模型採集熱點。
+
+    規則：
+    - 僅針對 `gemini_categories`（由 `TREND_RADAR_GEMINI_CATEGORIES` 設定）直接走 Gemini Grounding。
+    - 其餘分類呼叫 `WebSearchService.retrieve_raw(feature="exa_trend")`；一旦觸及全域月軟上限、
+      TrendRadar 獨立月子上限、每日上限或 HTTP 402 熔斷，立即略過該次採集，絕不吃掉日常對話的 Gemini 備援。
+    """
+
+    def __init__(
+        self,
+        search_service: WebSearchService,
+        *,
+        provider: BaseLLMProvider | None = None,
+        gemini_categories: Sequence[TrendCategory] = (),
+        lookback_hours: int = 72,
+        num_results_per_category: int = 6,
+    ) -> None:
+        self._search_service: WebSearchService = search_service
+        self._provider: BaseLLMProvider | None = provider
+        self._gemini_categories: frozenset[TrendCategory] = frozenset(gemini_categories)
+        self._lookback_hours: int = max(24, min(168, int(lookback_hours)))
+        self._num_results: int = max(2, min(10, int(num_results_per_category)))
+
+    async def _extract_trends_from_hits(
+        self,
+        category: TrendCategory,
+        hits: Sequence[RawSearchHit],
+    ) -> list[RawTrendItem]:
+        """將原始 Exa `RawSearchHit` 轉為結構化 `RawTrendItem`（保留真實 `published_at` 與 `url`）。"""
+        if not hits:
+            return []
+
+        provider = self._provider
+        if provider is None and hasattr(self._search_service, "_get_synthesizer_provider"):
+            provider = self._search_service._get_synthesizer_provider()
+
+        if provider is not None:
+            blocks: list[str] = []
+            for idx, h in enumerate(hits[: self._num_results], start=1):
+                blocks.append(
+                    f"[{idx}] 標題：{h.title}\n日期：{h.published_at or '未知'}\n網址：{h.url}\n摘錄：{h.highlights[:700]}"
+                )
+            user_prompt = (
+                f"目標分類：{TREND_CATEGORY_LABELS.get(category, category)}（{category}）\n\n"
+                "原始搜尋素材：\n" + "\n\n".join(blocks)
+            )
+            try:
+                with use_usage_context(slot="web_search", feature="trend_extract"):
+                    raw_text = await provider.generate(
+                        [ChatMessage.text("user", user_prompt)],
+                        system_instruction=_EXA_TREND_EXTRACT_SYSTEM_PROMPT,
+                        options=LLMGenerateOptions(temperature=0.2, thinking_level="off"),
+                    )
+                parsed = parse_json_object(raw_text)
+                raw_items = parsed.get("items", [])
+                if isinstance(raw_items, list) and raw_items:
+                    hit_date_by_url = {h.url: h.published_at for h in hits if h.published_at}
+                    extracted: list[RawTrendItem] = []
+                    for entry in raw_items[:6]:
+                        if not isinstance(entry, dict):
+                            continue
+                        title = " ".join(str(entry.get("title", "") or "").split())
+                        snippet = " ".join(str(entry.get("snippet", "") or "").split())
+                        if not title or not snippet:
+                            continue
+                        item_url = str(entry.get("url", "") or "").strip() or hits[0].url
+                        pub_at = (
+                            str(entry.get("published_at", "") or "").strip()
+                            or hit_date_by_url.get(item_url)
+                            or hits[0].published_at
+                            or None
+                        )
+                        extracted.append(
+                            RawTrendItem(
+                                title=title[:80],
+                                snippet=snippet[:240],
+                                category=category,
+                                source="exa_search",
+                                url=item_url,
+                                published_at=pub_at,
+                            )
+                        )
+                    if extracted:
+                        return extracted
+            except Exception as exc:
+                logger.warning("ExaTrendCollector 整理模型解析失敗，退回原生素材直轉 (category=%s)：%s", category, exc)
+
+        # 保底直轉：絕不浪費已付費抓回來的 Exa 素材
+        return [
+            RawTrendItem(
+                title=" ".join(h.title.split())[:80],
+                snippet=" ".join(h.highlights.split())[:220],
+                category=category,
+                source="exa_search",
+                url=h.url,
+                published_at=h.published_at or None,
+            )
+            for h in hits[:5]
+            if h.title.strip() and h.highlights.strip()
+        ]
+
+    async def collect(self, categories: Sequence[TrendCategory]) -> list[RawTrendItem]:
+        collected: list[RawTrendItem] = []
+        start_iso = (
+            datetime.now(timezone.utc) - timedelta(hours=self._lookback_hours)
+        ).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        gemini_fallback = self._search_service.gemini_fallback
+        gemini_collector = (
+            GeminiSearchTrendCollector(gemini_fallback)
+            if gemini_fallback is not None and gemini_fallback.is_available
+            else None
+        )
+
+        for cat in categories:
+            # 1. 指定走 Gemini Grounding 的分類（如 TREND_RADAR_GEMINI_CATEGORIES=tw_meme）
+            if cat in self._gemini_categories:
+                if gemini_collector is not None:
+                    collected.extend(await gemini_collector.collect([cat]))
+                else:
+                    logger.info("TrendRadar 分類 '%s' 指定走 Gemini Grounding，但無可用 Gemini 金鑰，已略過。", cat)
+                continue
+
+            # 2. 其餘分類一律走純檢索層 retrieve_raw(feature="exa_trend")
+            query, topic = _EXA_TREND_QUERIES.get(cat, _EXA_TREND_QUERIES["general"])
+            raw = await self._search_service.retrieve_raw(
+                [query],
+                topic=topic,
+                num_results=self._num_results,
+                feature="exa_trend",
+                start_published_date=start_iso,
+                max_highlight_chars=900,
+            )
+            if raw.status != "ok":
+                logger.info(
+                    "TrendRadar Exa 採集略過 (category=%s, status=%s, detail=%s)，保留備援額度給日常對話。",
+                    cat,
+                    raw.status,
+                    raw.detail,
+                )
+                continue
+
+            collected.extend(await self._extract_trends_from_hits(cat, raw.hits))
+        return collected
 
 
 class GeminiSearchTrendCollector:

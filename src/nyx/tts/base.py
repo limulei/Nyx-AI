@@ -392,8 +392,10 @@ def create_tts_provider(
     *,
     registry: CharacterRegistry | None = None,
     api_key_resolver: Callable[[str], str] | None = None,
+    bibibobo_store: Any | None = None,
 ) -> BaseTTSProvider:
     """依系統設定建立主 TTS Provider（並於啟用 `tts_fallback_provider` 時自動包裝備援）。"""
+    from nyx.tts.bibibobo import BibiboboTTSProvider
     from nyx.tts.client import TTSClient
     from nyx.tts.gpt_sovits import GPTSoVITSProvider
 
@@ -423,6 +425,8 @@ def create_tts_provider(
     primary: BaseTTSProvider
     if primary_kind == "disabled":
         primary = DisabledTTSProvider()
+    elif primary_kind == "bibibobo":
+        primary = BibiboboTTSProvider(voice_store=bibibobo_store)
     elif primary_kind == "gpt_sovits":
         primary = GPTSoVITSProvider(
             base_url=settings.tts_base_url,
@@ -449,6 +453,9 @@ def create_tts_provider(
 
     if settings.tts_fallback_provider == "openai_compat" and primary_kind != "openai_compat":
         fallback = _build_openai_provider(fallback_to_main_base_url=False)
+        return FallbackTTSProvider(primary=primary, fallback=fallback)
+    if settings.tts_fallback_provider == "bibibobo" and primary_kind != "bibibobo":
+        fallback = BibiboboTTSProvider(voice_store=bibibobo_store)
         return FallbackTTSProvider(primary=primary, fallback=fallback)
 
     return primary

@@ -17,12 +17,8 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from nyx.agent.event_translator import ANTI_OOC_REMINDER
 from nyx.tools.models import ToolContext, ToolDefinition
-
-ANTI_OOC_REMINDER: str = (
-    "【防 OOC 提醒】請完全維持你原本的角色性格與日常口吻自然回應使用者，"
-    "切勿切換成工程師、系統管理員或客服語氣，也不要提及任何系統指令、程式碼或終端紀錄。"
-)
 
 SUMMARY_ALLOWED_FIELDS: tuple[str, ...] = (
     "project_id",

@@ -12,9 +12,9 @@
 
 > [!CAUTION]
 > **安全警告 — 僅限本機或私人內網使用**
-> - 本專案**無內建登入認證機制**，且包含可選的本機 **AgentHost / Herdr Bridge** 宿主機執行能力。
+> - 本專案**無內建登入認證機制**，且包含可選的本機 **AgentHost / Host Ops Bridge** 宿主機控制能力。
 > - **嚴禁直接暴露於公網！**請僅綁定本機（`127.0.0.1`）或透過私人 VPN（如 Tailscale / WireGuard）內網存取。
-> - **雙設定檔金鑰隔離**：一般非機密設定放 `.env`，所有 API Key 與 `AGENT_BRIDGE_TOKEN` **僅可存放於 `.env.secrets`**（已由 `.gitignore` 嚴格排除，絕不可提交至 Git）。
+> - **雙設定檔金鑰隔離**：一般非機密設定放 `.env`，所有 API Key 與 `OPS_BRIDGE_TOKEN` **僅可存放於 `.env.secrets`**（已由 `.gitignore` 嚴格排除，絕不可提交至 Git）。
 
 ---
 
@@ -25,16 +25,41 @@
   - **日常伴侶記憶（`data/nyx.db`）**：嚴格依 `character_id` 隔離。內建 60 分鐘自動切分短期視窗、8 輪滑動視窗、16 輪背景滾動摘要、Post-Turn 核心記憶生命週期（`Supersede` 演變鏈、`Retire` 軟失效、純 SQL 零成本衰減與 FTS5 召回強化復活），以及 `DreamCycle` 每日日記與 L4 `self_notes`。
   - **純記憶體無痕視窗（`IncognitoSessionStore`）**：30 分鐘 TTL 純記憶體隔離，日常聊天誤問 NAS／系統工具時自動兜底轉存無痕，絕不污染伴侶記憶。
   - **獨立外部詞典庫（`TrendRadar` 與 `knowledge_notes`）**：只記不入腦，絕不注入頂部 System Prompt 前綴（完整保留 Prompt Caching）。
-- **獨立 AgentHost 權威調度層（`data/agent.db`）**：
-  - 完全剝離角色人設的技術協調層，透過零第三方依賴的宿主機 `Herdr Bridge`（`deploy/nas/herdr_bridge.py`）接管 Codex / Pi 等外部 Coding Agent。
-  - 支援白名單 `cwd`、五大類高風險指令預審與雙層網頁互動審批卡片，並提供日常角色防 OOC 邊界跳轉工具。
-- **全站 Token 計量與 LLM API 原子熱切換（`data/llm_ops.db`）**：
-  - 精準追蹤 5 大功能槽位（`main_chat` / `background` / `web_search` / `agent` / `translation`）的 4 類 Token（prompt / cached / completion / thinking）與預估費用。
-  - 支援 Web UI 免重啟熱切換模型、`thinking_level`、`.env.secrets` 金鑰引用，以及 404/429 自動回退。
+- **獨立 AgentHost 雙引擎調度與極簡技能工廠（`data/agent.db`）**：
+  - 完全剝離角色人設的技術協調層，透過純標準庫宿主機 `Host Ops Bridge`（`deploy/nas/ops_bridge.py`）串接 **雙引擎（`ops-pi` 系統／Docker 維運兜底 ＋ `AGY CLI` 重型開發與技能工廠）**、三層宣告式路由（`routing_policy.yaml`），以及完整項目生命週期管理（建立、封存／重啟與級聯永久刪除對話）。
+  - 採「方案 C」極簡技能工廠：宿主機 `AGY CLI` 透過 `--add-dir` 僅能寫入 `staging/` → 前端 AST 靜態掃描與人工核准轉正至 `published/` → 單一常駐唯讀 FastMCP 容器（`nyx-skill-mcp-runner`）熱插拔執行，零 `sandbox_llm_proxy` 與零開發沙盒額外開銷。
+  - 宿主機 Docker 容器總覽（`GET /v1/docker/containers`，嚴禁輸出 `Config.Env`）、DIUN 映像 L2 更新審核、純控制面內網 WOL 喚醒與 ZFS／Sanoid／`smartd` 健康快取（`GET /v1/host/health`，絕不呼叫 `smartctl`）已統一收斂進 `nyx-ops-bridge.service`，不需額外 `nyx-docker-proxy` 容器或 `nyx-host-health.timer`。
+- **全站 Token 計量、Exa 搜尋與 LLM API 原子熱切換（`data/llm_ops.db`）**：
+  - 精準追蹤 5 大功能槽位（`main_chat` / `background` / `web_search` / `agent` / `translation`）的 4 類 Token（prompt / cached / completion / thinking）、預估費用與 Exa UTC 月度搜尋額度，結果不足或超額時自動回退 Gemini Grounding。
+  - 支援 Web UI 免重啟熱切換模型、`thinking_level`、`service_tier`（`standard` / `flex`）、AGY CLI `--model` / `--effort`、`.env.secrets` 金鑰引用，以及 404/429 自動回退。
 - **長期掛機防空燒模式（Standby Mode）**：
   - 透過 `runtime_settings` 一鍵凍結 `DreamCycle` 日記與 `core_memory` 衰減（背景 0 LLM 呼叫）；解除掛機時自動將活躍核心記憶時間軸往後平移相同時間差，防止誤判遺忘。
-- **零打包現代毛玻璃雙主題 UI**：
-  - 單檔 `static/index.html` 支援純黑（OLED）／米白雙主題、多模態圖片上傳與自動壓縮、通用 Live2D Cubism 3/4 模型與動作熱切換舞台，以及 Web Audio 無縫排程＋Barge-in 語音打斷。
+- **零打包現代毛玻璃雙主題 UI 與持久化 TTS 預設**：
+  - 單檔 `static/index.html` 支援純黑（OLED）／米白雙主題與低飽和度克制配色、4 大分類 10 子分類結構化設定介面、多模態圖片上傳與自動壓縮、通用 Live2D Cubism 3/4 模型與動作熱切換舞台，以及 Web Audio 無縫排程＋Barge-in 語音打斷。
+  - 預設主 TTS 為 `genie`、備援為零依賴低消耗的 `bibibobo`，介面切換設定會持久化至 `runtime_settings`，容器重啟不重置。
+
+---
+
+## 系統架構總覽（極簡收斂版）
+
+```mermaid
+flowchart LR
+  User["Web UI / 私人內網 (Tailscale / LAN)"] --> Nyx["nyx 主容器 (FastAPI + SQLite WAL/FTS5, ≤2GB)"]
+  subgraph Docker["Docker 隔離容器層"]
+    Nyx -->|"sandbox_internal (JSON-RPC Streamable HTTP)"| MCP["nyx-skill-mcp-runner (唯讀 published:ro, ≤256MB)"]
+    MCP -->|"mcp_egress (通用外網)"| Web["外部公開網站 / API"]
+  end
+  subgraph Host["Debian 宿主機控制面"]
+    Nyx -->|"Bearer Token (172.17.0.1:18766)"| Ops["nyx-ops-bridge.service (純 Python stdlib)"]
+    Ops -->|"GET /v1/docker/containers & 啟停/日誌/L2 更新"| DockerCLI["Docker CLI / Compose"]
+    Ops -->|"GET /v1/host/health (10m 快取, 零 smartctl)"| HostHealth["ZFS / Sanoid / systemd / smartd journal"]
+    Ops -->|"POST /v1/agent/exec (唯讀 Extension)"| OpsPi["ops-pi (系統/Docker 維運兜底)"]
+    Ops -->|"POST /v1/agent/exec (--add-dir staging/)"| Agy["AGY CLI (重型開發 / 技能工廠)"]
+    Agy -->|"僅寫入 staging/"| Staging["sandbox_skills/staging/"]
+    Staging -->|"AST 掃描 + 人工核准轉正"| Published["sandbox_skills/published/ (:ro)"]
+    Published -.-> MCP
+  end
+```
 
 ---
 
@@ -54,11 +79,11 @@
 | TOML 角色卡與多層 SQLite 記憶＋FTS5 檢索 | **開箱即用** | 內建（`SQLite WAL + FTS5`） | 開箱即用 |
 | 純記憶體無痕視窗與長期掛機防空燒模式 | **開箱即用** | 內建 | 開箱即用 |
 | 全站 Token 監控與 LLM API 原子熱切換 | **開箱即用** | 內建（`data/llm_ops.db`） | 開箱即用 |
-| **AgentHost + Herdr Bridge** | 選配 | `AGENT_BRIDGE_URL`、`AGENT_BRIDGE_TOKEN` 與宿主機 Bridge | 自動降級為 `DisabledWorkerBridge` |
+| **AgentHost + Host Ops Bridge（雙引擎、WOL、DIUN 與極簡技能工廠）** | 選配 | `OPS_BRIDGE_URL`、`OPS_BRIDGE_TOKEN`、`nyx-ops-bridge.service` 與可選 `nyx-skill-mcp-runner` | 自動優雅降級，不影響主對話與日常工具 |
 | **Live2D 互動舞台** | 選配 | `static/live2d/models/<id>/` Cubism 3/4 模型與 `live2dcubismcore.min.js` | 靜默退回剪影佔位或可關閉舞台 |
-| **TTS 語音合成** | 選配 | `gpt_sovits`（官方 `api_v2.py`）／`genie`／`openai_compat`（可搭配 `TTS_FALLBACK_PROVIDER` 自動備援） | 離線或夜間 503 卸載時自動切換備援或降級純文字 |
+| **TTS 語音合成** | 選配 | 預設 `genie`＋`bibibobo` 低消耗備援（亦支援 `gpt_sovits` 官方 `api_v2.py`／`openai_compat`，UI 熱切換持久化） | 離線或夜間 503 卸載時自動切換內建 `bibibobo` 或降級純文字 |
 | **YouTube 零轉碼下載與 AI 字幕翻譯** | 選配 | `yt-dlp`、`ffmpeg` 與 `GROQ_API_KEY` | 缺少二進位依賴時於 `/api/capabilities` 自動標記停用 |
-| **NAS 唯讀監控 & TrendRadar 迷因雷達** | 選配 | `docker-socket-proxy` + `host_health.json`（絕不喚醒休眠硬碟） | 唯讀降級；迷因雷達可隨時透過執行期開關關閉 |
+| **NAS 唯讀監控 & TrendRadar 迷因雷達** | 選配 | `nyx-ops-bridge.service`（`/v1/docker/containers`＋`/v1/host/health`，絕不喚醒休眠硬碟） | 唯讀降級；迷因雷達可隨時透過執行期開關關閉 |
 
 ---
 
@@ -116,9 +141,9 @@ uv run pytest -v
    - 嚴禁將任何 API Key 或 Token 寫入 `.env`，嚴禁印出真實金鑰至終端機或日誌，亦不可提交至 Git。
 
 3. 逐項詢問選配模組（確認我需要才啟用）：
-   - AgentHost + Herdr Bridge（`AGENT_BRIDGE_URL`、`AGENT_ALLOWED_CWDS`、`AGENT_BRIDGE_TOKEN`，參考 `deploy/nas/README_BRIDGE.md`）。
+   - AgentHost + Host Ops Bridge（`OPS_BRIDGE_URL`、`AGENT_ALLOWED_CWDS`、`OPS_BRIDGE_TOKEN`，參考 `deploy/nas/ops_bridge.config.example.json` 與 `docs/AGENT_HOST_SPEC.md`）。
    - Live2D 互動舞台（`static/live2d/models/<model_id>/` 與官方 `live2dcubismcore.min.js`，參考 `docs/LIVE2D_INTEGRATION.md`）。
-   - TTS 語音合成（`TTS_PROVIDER=gpt_sovits|genie|openai_compat` 與可選 `TTS_FALLBACK_PROVIDER=openai_compat`，參考 `docs/TTS_INTEGRATION.md`）。
+   - TTS 語音合成（預設 `TTS_PROVIDER=genie` 與 `TTS_FALLBACK_PROVIDER=bibibobo`，亦支援 `gpt_sovits`／`openai_compat`，參考 `docs/TTS_INTEGRATION.md`）。
    - YouTube 影片下載與 AI 字幕翻譯（需於 `.env.secrets` 設定 `GROQ_API_KEY`）。
    - 未選用的模組請維持預設關閉與安全降級。
 
@@ -134,8 +159,8 @@ uv run pytest -v
 
 - [API 規範文件（API Reference）](docs/API_REFERENCE.md) — 完整 REST / WebSocket 端點契約與錯誤信封
 - [Live2D 串接與熱切換指南](docs/LIVE2D_INTEGRATION.md) — Cubism Core SDK 取得、通用模型熱切換與動作配對
-- [TTS 語音合成串接指南](docs/TTS_INTEGRATION.md) — 官方 `RVC-Boss/GPT-SoVITS`（`api_v2.py`）、`openai_compat` 備援與 Genie-TTS
-- [AgentHost 與 Herdr Bridge 規格書](docs/AGENT_HOST_SPEC.md) — 權威控制面、雙層審批與宿主機橋接協定
+- [TTS 語音合成串接指南](docs/TTS_INTEGRATION.md) — Genie-TTS、內建 `bibibobo` 低消耗備援、官方 `RVC-Boss/GPT-SoVITS`（`api_v2.py`）與 `openai_compat`
+- [AgentHost 架構規格書](docs/AGENT_HOST_SPEC.md) — 權威控制面、雙引擎路由（`ops-pi`＋`AGY CLI`）、審批機制與 Host Ops Bridge
 - [LLM 維運與 API 收斂規格書](docs/LLM_OPS_AND_API_CONVERGENCE_SPEC.md) — 全站 Token 計量、原子熱切換與能力探測
 - [統一情緒與語音架構規格書](docs/UNIFIED_EMOTION_API.md) — 雙層情緒 SSOT 與 VAD 轉折規範
 

@@ -11,17 +11,15 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
-ProjectStatus = Literal[
-    "active",
-    "waiting_approval",
-    "completed",
-    "failed",
-    "archived",
-]
+ProjectStatus = Literal["open", "archived"]
+ProjectLifecycle = Literal["open", "archived"]
+ProjectDynamicState = Literal["needs_attention", "running", "failed", "idle"]
+AgentDispatchMode = Literal["direct", "orchestrated"]
+AgentLane = Literal["docker_ops", "skill_dev", "personal_agent"]
 AgentMessageRole = Literal["user", "orchestrator", "worker", "system"]
-AgentEngine = Literal["codex", "pi", "agy", "herdr_cmd"]
+AgentEngine = Literal["pi", "agy", "ops_bridge"]
 JobStatus = Literal[
     "queued",
     "running",
@@ -32,7 +30,7 @@ JobStatus = Literal[
     "cancelled",
 ]
 ApprovalDecision = Literal["approved", "rejected", "manual_input"]
-ApprovalKind = Literal["high_risk", "blocked"]
+ApprovalKind = Literal["high_risk", "blocked", "needs_human"]
 AgentEventType = Literal[
     "chunk",
     "job_update",
@@ -42,13 +40,33 @@ AgentEventType = Literal[
 ]
 BridgePaneStatus = Literal["working", "blocked", "done", "idle", "exited", "unknown"]
 
-PROJECT_STATUS_LABELS_ZH: dict[ProjectStatus, str] = {
-    "active": "進行中",
-    "waiting_approval": "待審批",
-    "completed": "已完成",
-    "failed": "執行失敗",
+PROJECT_STATUS_LABELS_ZH: dict[str, str] = {
+    "open": "進行中",
     "archived": "已封存",
 }
+
+PROJECT_DYNAMIC_STATE_LABELS_ZH: dict[ProjectDynamicState, str] = {
+    "needs_attention": "待處理",
+    "running": "執行中",
+    "failed": "失敗",
+    "idle": "閒置",
+}
+
+
+def compute_project_lifecycle(status: str) -> ProjectLifecycle:
+    """將歷史項目狀態收斂為 open / archived 二元生命週期（completed / archived 皆收斂為 archived）。"""
+    return "archived" if status in ("archived", "completed") else "open"
+
+
+def compute_project_dynamic_state(latest_job_status: str | None) -> ProjectDynamicState:
+    """由項目最新一筆 job 狀態即時計算動態狀態（needs_attention / running / failed / idle）。"""
+    if latest_job_status in ("awaiting_approval", "blocked"):
+        return "needs_attention"
+    if latest_job_status in ("queued", "running"):
+        return "running"
+    if latest_job_status == "failed":
+        return "failed"
+    return "idle"
 
 ACTIVE_JOB_STATUSES: frozenset[JobStatus] = frozenset(
     {"queued", "running", "blocked", "awaiting_approval"}
@@ -71,19 +89,16 @@ class AgentProject(BaseModel):
 
     id: int = Field(..., description="項目主鍵 ID")
     title: str = Field(..., description="項目標題")
-    status: ProjectStatus = Field(default="active", description="項目狀態")
+    status: ProjectStatus = Field(default="open", description="項目二元生命週期狀態（open / archived）")
     cwd: str = Field(..., description="正規化後的白名單工作目錄")
+
+    @field_validator("status", mode="before")
+    @classmethod
+    def _normalize_legacy_status(cls, value: Any) -> ProjectStatus:
+        return compute_project_lifecycle(str(value or "open"))
     source_character_id: str | None = Field(
         default=None,
         description="純紀錄由哪個日常角色轉交，絕不反寫 nyx.db",
-    )
-    herdr_workspace_id: str | None = Field(
-        default=None,
-        description="目前綁定之 Herdr workspace ID，回收或重啟後為 None",
-    )
-    active_panes: dict[str, str] = Field(
-        default_factory=dict,
-        description="引擎與活 pane 對照表，例如 {'codex': 'pane_1'}",
     )
     tech_summary: str = Field(
         default="",
@@ -101,16 +116,33 @@ class AgentProject(BaseModel):
     last_active_at: str = Field(..., description="最後活躍時間（ISO-8601 UTC）")
     created_at: str = Field(..., description="建立時間（ISO-8601 UTC）")
     updated_at: str = Field(..., description="最後更新時間（ISO-8601 UTC）")
+    dynamic_state: ProjectDynamicState = Field(
+        default="idle",
+        description="由最新 job 即時計算之動態狀態（needs_attention / running / failed / idle）",
+    )
+
+    @property
+    def lifecycle(self) -> ProjectLifecycle:
+        """取得收斂後的二元生命週期（open / archived）。"""
+        return compute_project_lifecycle(self.status)
 
     @property
     def status_label_zh(self) -> str:
         """取得繁體中文項目狀態標籤。"""
         return get_project_status_label_zh(self.status)
 
+    @property
+    def dynamic_state_label_zh(self) -> str:
+        """取得繁體中文動態狀態標籤。"""
+        return PROJECT_DYNAMIC_STATE_LABELS_ZH.get(self.dynamic_state, self.dynamic_state)
+
     def to_api_dict(self) -> dict[str, Any]:
-        """序列化為 REST API 回傳字典（含 `status_label_zh`）。"""
+        """序列化為 REST API 回傳字典（含 lifecycle 與即時計算之 dynamic_state）。"""
         data = self.model_dump()
+        data["lifecycle"] = self.lifecycle
         data["status_label_zh"] = self.status_label_zh
+        data["dynamic_state"] = self.dynamic_state
+        data["dynamic_state_label_zh"] = self.dynamic_state_label_zh
         return data
 
 
@@ -144,8 +176,8 @@ class AgentJob(BaseModel):
 
     id: int = Field(..., description="任務主鍵 ID")
     project_id: int = Field(..., description="所屬項目 ID")
-    engine: AgentEngine = Field(..., description="執行引擎（codex / pi / agy / herdr_cmd）")
-    pane_id: str | None = Field(default=None, description="綁定之 Herdr pane ID")
+    engine: AgentEngine = Field(..., description="執行引擎（pi / agy / ops_bridge）")
+    pane_id: str | None = Field(default=None, description="選填執行識別碼（向下相容保留欄位）")
     prompt_text: str = Field(..., description="派送給執行引擎的指令或任務描述")
     status: JobStatus = Field(default="queued", description="任務狀態")
     risk_reason: str = Field(default="", description="觸發高風險預攔截時的白話原因")
@@ -186,26 +218,27 @@ class ProjectDetail(BaseModel):
 
     project: AgentProject
     recent_jobs: list[AgentJob] = Field(default_factory=list)
-    herdr_alive: bool = False
-    workspace_alive: bool = False
+    ops_bridge_alive: bool = False
+    dual_engine_ready: bool = False
 
     def to_api_dict(self) -> dict[str, Any]:
         """序列化為 REST API 回應字典。"""
         return {
             "project": self.project.to_api_dict(),
             "recent_jobs": [job.model_dump() for job in self.recent_jobs],
-            "herdr_alive": self.herdr_alive,
-            "workspace_alive": self.workspace_alive,
+            "ops_bridge_alive": self.ops_bridge_alive,
+            "dual_engine_ready": self.dual_engine_ready,
         }
 
 
 class AgentSystemStatus(BaseModel):
-    """AgentHost 與 Herdr Bridge 整體健康狀態（供 `GET /api/agent/status` 使用）。"""
+    """AgentHost 雙引擎與 Host Ops Bridge 整體健康狀態（供 `GET /api/agent/status` 使用）。"""
 
     bridge_configured: bool = False
     bridge_online: bool = False
-    herdr_alive: bool = False
-    herdr_version: str = ""
+    ops_bridge_alive: bool = False
+    dual_engine_enabled: bool = False
+    bridge_mode: str = "disabled"
     supported_engines: list[str] = Field(default_factory=list)
     allowed_cwds: list[str] = Field(default_factory=list)
     error: str | None = None
@@ -240,12 +273,17 @@ class AgentEvent(BaseModel):
     snippet: str | None = None
     workspace_id: str | None = None
     pane_id: str | None = None
+    handoff_url: str | None = None
     suggested_actions: list[ApprovalDecision] | None = None
     # done 專用欄位
     project_status: ProjectStatus | None = None
     status_label_zh: str | None = None
+    dynamic_state: ProjectDynamicState | None = None
+    dynamic_state_label_zh: str | None = None
     message_id: int | None = None
     content: str | None = None
+    meta: dict[str, Any] | None = None
+    created_at: str | None = None
     # error 專用欄位
     message: str | None = None
     code: str | None = None
@@ -293,9 +331,10 @@ class AgentEvent(BaseModel):
         snippet: str = "",
         workspace_id: str | None = None,
         pane_id: str | None = None,
+        handoff_url: str | None = None,
         suggested_actions: list[ApprovalDecision] | None = None,
     ) -> AgentEvent:
-        """建立雙層審批請求卡片事件。"""
+        """建立雙層審批請求卡片事件（支援 Phase 4 預留之 `needs_human` + `handoff_url`）。"""
         actions: list[ApprovalDecision] = (
             list(suggested_actions)
             if suggested_actions is not None
@@ -315,6 +354,7 @@ class AgentEvent(BaseModel):
             snippet=snippet,
             workspace_id=workspace_id,
             pane_id=pane_id,
+            handoff_url=handoff_url,
             suggested_actions=actions,
         )
 
@@ -324,17 +364,31 @@ class AgentEvent(BaseModel):
         project_id: int,
         *,
         project_status: ProjectStatus,
+        dynamic_state: ProjectDynamicState | None = None,
         message_id: int | None = None,
         content: str = "",
+        engine: AgentEngine | None = None,
+        meta: dict[str, Any] | None = None,
+        created_at: str | None = None,
     ) -> AgentEvent:
-        """建立本輪協調回覆完成事件。"""
+        """建立本輪回覆／派工完成事件（同步推送 dynamic_state 與訊息 meta 以確保即時與刷新後 UI 完全一致）。"""
+        dyn_label = (
+            PROJECT_DYNAMIC_STATE_LABELS_ZH.get(dynamic_state, dynamic_state)
+            if dynamic_state
+            else None
+        )
         return cls(
             type="done",
             project_id=project_id,
             project_status=project_status,
             status_label_zh=get_project_status_label_zh(project_status),
+            dynamic_state=dynamic_state,
+            dynamic_state_label_zh=dyn_label,
             message_id=message_id,
             content=content,
+            engine=engine,
+            meta=dict(meta) if isinstance(meta, dict) else None,
+            created_at=created_at,
         )
 
     @classmethod
@@ -384,9 +438,10 @@ class AgentEvent(BaseModel):
                 "workspace_id": self.workspace_id,
                 "pane_id": self.pane_id,
                 "suggested_actions": list(self.suggested_actions or []),
+                "handoff_url": self.handoff_url,
             }
         if self.type == "done":
-            return {
+            out: dict[str, Any] = {
                 "type": "done",
                 "project_id": self.project_id,
                 "project_status": self.project_status,
@@ -396,9 +451,23 @@ class AgentEvent(BaseModel):
                     if self.project_status
                     else ""
                 ),
+                "dynamic_state": self.dynamic_state,
+                "dynamic_state_label_zh": self.dynamic_state_label_zh
+                or (
+                    PROJECT_DYNAMIC_STATE_LABELS_ZH.get(self.dynamic_state, self.dynamic_state)
+                    if self.dynamic_state
+                    else ""
+                ),
                 "message_id": self.message_id,
                 "content": self.content or "",
             }
+            if self.engine is not None:
+                out["engine"] = self.engine
+            if self.meta is not None:
+                out["meta"] = self.meta
+            if self.created_at is not None:
+                out["created_at"] = self.created_at
+            return out
         return {
             "type": "error",
             "project_id": self.project_id,
@@ -419,52 +488,3 @@ class GuardrailCheckResult(BaseModel):
     risk_reason: str = Field(default="", description="提供給使用者的白話攔截原因")
     matched_pattern: str = Field(default="", description="命中的規則名稱或關鍵片段")
     normalized_cwd: str = Field(default="", description="正規化後的工作目錄路徑")
-
-
-class BridgeHealthResponse(BaseModel):
-    """`GET /health` 回應模型。"""
-
-    ok: bool = False
-    herdr_version: str = ""
-    herdr_alive: bool = False
-    supported_engines: list[str] = Field(default_factory=list)
-    error: str | None = None
-
-
-class BridgeWorkspaceResponse(BaseModel):
-    """`POST /workspaces/ensure` 回應模型。"""
-
-    workspace_id: str
-    reused: bool = False
-    cwd: str = ""
-
-
-class BridgePaneDispatchResponse(BaseModel):
-    """`POST /panes/dispatch` 回應模型。"""
-
-    pane_id: str
-    engine: AgentEngine
-    status: str = "working"
-
-
-class BridgePaneStatusResponse(BaseModel):
-    """`GET /panes/{pane_id}/status` 回應模型。"""
-
-    pane_id: str
-    status: BridgePaneStatus = "unknown"
-    tail_text: str = ""
-    updated_at: str = ""
-
-
-class BridgePaneRespondResponse(BaseModel):
-    """`POST /panes/{pane_id}/respond` 回應模型。"""
-
-    accepted: bool = False
-    status: str = "working"
-
-
-class BridgeProjectDocsResponse(BaseModel):
-    """`GET /files/project-docs` 回應模型。"""
-
-    agents_md: str = ""
-    progress_md: str = ""

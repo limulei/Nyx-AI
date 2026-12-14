@@ -111,11 +111,12 @@ class GeminiProvider(BaseLLMProvider):
         is_v3_plus = not is_v25  # 3.x / 4.x 及以上系列採用 ThinkingLevel
 
         # 1. 最高優先序：呼叫端顯式傳入 thinking_budget（保留既有背景管線 thinking_budget=0 向下相容）
+        # 注意：僅 flash-lite 系列支援 ThinkingLevel.MINIMAL；gemini-3.8 / gemini-4 等不支援 MINIMAL，一律降級為 LOW
         if override_thinking_budget is not None:
             if override_thinking_budget == 0 and is_v3_plus:
                 level = (
                     types.ThinkingLevel.MINIMAL
-                    if ("flash-lite" in lower_model or lower_model.startswith("gemini-4"))
+                    if "flash-lite" in lower_model
                     else types.ThinkingLevel.LOW
                 )
                 return types.ThinkingConfig(
@@ -127,10 +128,15 @@ class GeminiProvider(BaseLLMProvider):
                 include_thoughts=False,
             )
 
-        # 2. 次優先序：槽位路由 thinking_level，若未指定則退回實例 self._thinking_level
-        effective_level = (
+        # 2. 次優先序：槽位路由 thinking_level，若未指定或為 default 則退回實例 self._thinking_level
+        slot_level = (
             override_thinking_level.strip().lower()
             if override_thinking_level and override_thinking_level.strip()
+            else None
+        )
+        effective_level = (
+            slot_level
+            if (slot_level is not None and slot_level != "default")
             else self._thinking_level
         )
         if effective_level is not None:
@@ -144,7 +150,7 @@ class GeminiProvider(BaseLLMProvider):
                     )
                 off_level = (
                     types.ThinkingLevel.MINIMAL
-                    if ("flash-lite" in lower_model or lower_model.startswith("gemini-4"))
+                    if "flash-lite" in lower_model
                     else types.ThinkingLevel.LOW
                 )
                 return types.ThinkingConfig(
@@ -190,7 +196,7 @@ class GeminiProvider(BaseLLMProvider):
             if self._thinking_budget == 0 and is_v3_plus:
                 level = (
                     types.ThinkingLevel.MINIMAL
-                    if ("flash-lite" in lower_model or lower_model.startswith("gemini-4"))
+                    if "flash-lite" in lower_model
                     else types.ThinkingLevel.LOW
                 )
                 return types.ThinkingConfig(
@@ -211,6 +217,10 @@ class GeminiProvider(BaseLLMProvider):
     @property
     def model_name(self) -> str:
         return self._model
+
+    @property
+    def service_tier(self) -> str:
+        return self._service_tier
 
     @staticmethod
     def _convert_part(part: ContentPart) -> types.Part:

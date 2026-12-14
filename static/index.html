@@ -27,20 +27,20 @@
       --pill-active-bg: #f4f4f5;
       --pill-active-text: #09090b;
       --accent-chat: #e4e4e7;
-      --accent-incognito: #c084fc;
-      --accent-incognito-bg: rgba(168, 85, 247, 0.14);
-      --accent-agent: #38bdf8;
-      --accent-agent-bg: rgba(56, 189, 248, 0.13);
-      --ok: #22c55e;
-      --warn: #f59e0b;
-      --err: #ef4444;
-      --err-bg: rgba(239, 68, 68, 0.14);
-      --live2d-bg: radial-gradient(circle at 50% 32%, rgba(255, 255, 255, 0.07), rgba(9, 9, 13, 0.94) 70%);
-      --shadow: 0 12px 38px rgba(0, 0, 0, 0.65);
-      --orb-shadow: 0 8px 26px rgba(0, 0, 0, 0.75), inset 0 1px 0 rgba(255, 255, 255, 0.18);
-      --glow-chat: rgba(255, 255, 255, 0.04);
-      --glow-incognito: rgba(168, 85, 247, 0.08);
-      --glow-agent: rgba(56, 189, 248, 0.08);
+      --accent-incognito: #a79ab8;
+      --accent-incognito-bg: rgba(167, 154, 184, 0.12);
+      --accent-agent: #7da2b8;
+      --accent-agent-bg: rgba(125, 162, 184, 0.12);
+      --ok: #6ea884;
+      --warn: #c29b5e;
+      --err: #bf6b6b;
+      --err-bg: rgba(191, 107, 107, 0.12);
+      --live2d-bg: radial-gradient(circle at 50% 32%, rgba(255, 255, 255, 0.05), rgba(9, 9, 13, 0.94) 70%);
+      --shadow: 0 8px 26px rgba(0, 0, 0, 0.52);
+      --orb-shadow: 0 6px 20px rgba(0, 0, 0, 0.65), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+      --glow-chat: rgba(255, 255, 255, 0.03);
+      --glow-incognito: rgba(167, 154, 184, 0.05);
+      --glow-agent: rgba(125, 162, 184, 0.05);
       --terminal-bg: #0c0c10;
       --terminal-text: #e4e4e7;
       --terminal-border: rgba(255, 255, 255, 0.14);
@@ -63,20 +63,20 @@
       --pill-active-bg: #1c1917;
       --pill-active-text: #faf8f4;
       --accent-chat: #1c1917;
-      --accent-incognito: #7e22ce;
-      --accent-incognito-bg: rgba(126, 34, 206, 0.09);
-      --accent-agent: #0284c7;
-      --accent-agent-bg: rgba(2, 132, 199, 0.09);
-      --ok: #16a34a;
-      --warn: #d97706;
-      --err: #dc2626;
-      --err-bg: rgba(220, 38, 38, 0.1);
-      --live2d-bg: radial-gradient(circle at 50% 30%, rgba(214, 203, 185, 0.34), rgba(244, 239, 230, 0.94) 72%);
-      --shadow: 0 12px 34px rgba(28, 25, 23, 0.08);
-      --orb-shadow: 0 8px 24px rgba(28, 25, 23, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.9);
-      --glow-chat: rgba(214, 198, 174, 0.24);
-      --glow-incognito: rgba(147, 51, 234, 0.08);
-      --glow-agent: rgba(2, 132, 199, 0.09);
+      --accent-incognito: #6d5d7e;
+      --accent-incognito-bg: rgba(109, 93, 126, 0.08);
+      --accent-agent: #486b82;
+      --accent-agent-bg: rgba(72, 107, 130, 0.08);
+      --ok: #4a7c5e;
+      --warn: #9e7b42;
+      --err: #a35050;
+      --err-bg: rgba(163, 80, 80, 0.08);
+      --live2d-bg: radial-gradient(circle at 50% 30%, rgba(214, 203, 185, 0.28), rgba(244, 239, 230, 0.94) 72%);
+      --shadow: 0 8px 24px rgba(28, 25, 23, 0.06);
+      --orb-shadow: 0 6px 18px rgba(28, 25, 23, 0.09), inset 0 1px 0 rgba(255, 255, 255, 0.85);
+      --glow-chat: rgba(214, 198, 174, 0.18);
+      --glow-incognito: rgba(109, 93, 126, 0.05);
+      --glow-agent: rgba(72, 107, 130, 0.05);
       --terminal-bg: #f6f3ec;
       --terminal-text: #1c1917;
       --terminal-border: rgba(28, 25, 23, 0.16);
@@ -1661,42 +1661,96 @@
       flex-shrink: 0;
     }
 
-    .settings-tabs-bar {
-      padding: 12px 16px 6px;
-      flex-shrink: 0;
+    .settings-body {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      flex-direction: row;
     }
 
-    .settings-tabs-inner {
-      max-width: 920px;
-      margin: 0 auto;
+    .settings-tabs-bar {
+      width: 224px;
+      padding: 14px 12px;
+      flex-shrink: 0;
+      border-right: 1px solid var(--border);
+      overflow-y: auto;
       display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      justify-content: space-between;
+      flex-direction: column;
       gap: 10px;
     }
 
+    .settings-tabs-toggle {
+      display: none;
+      width: 100%;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 9px 12px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      background: var(--bg-elevated);
+      color: var(--text-primary);
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .settings-tabs-inner {
+      display: flex;
+      flex-direction: column;
+      align-items: stretch;
+      gap: 12px;
+    }
+
     .seg-tabs {
-      display: inline-flex;
-      gap: 4px;
-      padding: 4px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      padding: 8px;
       border-radius: 14px;
       background: var(--bg-elevated);
       border: 1px solid var(--border);
-      max-width: 100%;
-      overflow-x: auto;
+      width: 100%;
+    }
+
+    .settings-nav-group {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .settings-nav-group + .settings-nav-group {
+      padding-top: 8px;
+      border-top: 1px solid var(--border);
+    }
+
+    .settings-nav-group-title {
+      font-size: 10.5px;
+      font-weight: 600;
+      letter-spacing: 0.04em;
+      color: var(--text-muted);
+      padding: 2px 10px 4px;
+      user-select: none;
     }
 
     .seg-tab {
       border: 0;
       background: transparent;
       color: var(--text-secondary);
-      padding: 7px 14px;
-      border-radius: 10px;
+      padding: 7px 10px;
+      border-radius: 9px;
       font-size: 12.5px;
       font-weight: 500;
       cursor: pointer;
       white-space: nowrap;
+      text-align: left;
+      width: 100%;
+      transition: background-color 0.16s ease, color 0.16s ease;
+    }
+
+    .seg-tab:hover:not(.active) {
+      background: var(--glass-hover);
+      color: var(--text);
     }
 
     .seg-tab.active {
@@ -1705,11 +1759,100 @@
       font-weight: 600;
     }
 
+    .history-item-row {
+      display: flex;
+      align-items: stretch;
+      gap: 4px;
+    }
+
+    .history-item-row .history-item {
+      flex: 1;
+      min-width: 0;
+    }
+
+    .history-delete-btn {
+      flex: 0 0 auto;
+      align-self: center;
+      width: 28px;
+      height: 28px;
+      border-radius: 8px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--text-muted);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      opacity: 0.68;
+      transition: opacity 0.15s ease, color 0.15s ease, background-color 0.15s ease, border-color 0.15s ease;
+    }
+
+    .history-delete-btn:hover {
+      opacity: 1;
+      color: var(--err);
+      background: var(--err-bg);
+      border-color: var(--border);
+    }
+
+    .settings-advanced-details {
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      background: var(--glass);
+      padding: 12px 16px;
+    }
+
+    .settings-advanced-details > summary {
+      cursor: pointer;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text-secondary);
+      list-style: none;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      user-select: none;
+    }
+
+    .settings-advanced-details > summary::-webkit-details-marker {
+      display: none;
+    }
+
+    .settings-advanced-details[open] > summary {
+      margin-bottom: 12px;
+      padding-bottom: 10px;
+      border-bottom: 1px solid var(--border);
+      color: var(--text);
+    }
+
     .settings-scroll {
       flex: 1;
       min-height: 0;
+      min-width: 0;
       overflow-y: auto;
-      padding: 10px 16px 32px;
+      padding: 14px 18px 32px;
+    }
+
+    /* 頁面變窄或呈長條形時，將左側設定列改為頂部可摺疊收合選單，避免擠壓下方詳細設定 */
+    @media (max-width: 860px), (max-aspect-ratio: 4/5) {
+      .settings-body {
+        flex-direction: column;
+      }
+      .settings-tabs-bar {
+        width: 100%;
+        padding: 10px 14px;
+        border-right: 0;
+        border-bottom: 1px solid var(--border);
+        overflow-y: visible;
+      }
+      .settings-tabs-toggle {
+        display: flex;
+      }
+      .settings-tabs-bar.collapsed .settings-tabs-inner {
+        display: none;
+      }
+      .settings-scroll {
+        padding: 10px 14px 28px;
+      }
     }
 
     .settings-container {
@@ -2274,17 +2417,18 @@
             <div class="agent-banner-left">
               <span id="agentProjectStatusBadge" class="status-badge">進行中</span>
               <span id="agentProjectCwdText" class="agent-cwd-text">-</span>
-              <span id="agentWorkspaceBadge" class="status-badge">Workspace 待命</span>
+              <span id="agentWorkspaceBadge" class="status-badge">雙引擎待機</span>
             </div>
             <span class="banner-right">
+              <button id="agentDispatchModeBtn" class="mini-pill-btn" type="button" title="切換直通模式（預設，直接派工）或協調模式（經協調層規劃）">直通模式</button>
               <select id="agentEngineSelect" class="field-select" style="flex: none; min-width: 88px; padding: 3px 8px; font-size: 11.5px;" title="優先調度引擎">
                 <option value="">自動引擎</option>
-                <option value="codex">Codex</option>
                 <option value="pi">Pi Agent</option>
+                <option value="agy">AGY CLI</option>
               </select>
               <button id="agentCancelTurnBtn" class="mini-pill-btn btn-danger-soft hidden" type="button">中止</button>
-              <button id="agentCompleteProjectBtn" class="mini-pill-btn" type="button" title="標記此項目為已完成">完成</button>
-              <button id="agentArchiveProjectBtn" class="mini-pill-btn" type="button" title="封存並回收 Herdr Workspace">封存</button>
+              <button id="agentArchiveProjectBtn" class="mini-pill-btn" type="button" title="封存項目">封存</button>
+              <button id="agentDeleteProjectBtn" class="mini-pill-btn btn-danger-soft" type="button" title="永久刪除此對話與派工紀錄">刪除</button>
             </span>
           </div>
 
@@ -2371,36 +2515,151 @@
         <button id="backToChatBtn" class="primary-pill-btn" type="button">← 返回對話</button>
       </header>
 
-      <div class="settings-tabs-bar">
-        <div class="settings-tabs-inner">
-          <div class="seg-tabs">
-            <button class="seg-tab active" type="button" data-stab="system">系統與介面</button>
-            <button class="seg-tab" type="button" data-stab="live2d">Live2D 模型與動作</button>
-            <button class="seg-tab" type="button" data-stab="usage">Token 與費用監控</button>
-            <button class="seg-tab" type="button" data-stab="llm">模型與 API 管理</button>
-            <button class="seg-tab" type="button" data-stab="capabilities">系統模組與能力</button>
-            <button class="seg-tab" type="button" data-stab="memory">記憶與萃取調試</button>
-            <button class="seg-tab" type="button" data-stab="trends">外部熱度榜（隔離）</button>
-            <button class="seg-tab" type="button" data-stab="agent">Agent 與技術備忘</button>
+      <div class="settings-body">
+        <aside id="settingsTabsBar" class="settings-tabs-bar collapsed">
+          <button id="settingsTabsToggleBtn" class="settings-tabs-toggle" type="button" aria-expanded="false">
+            <span id="settingsTabsToggleLabel">設定分類：介面與連線</span>
+            <span id="settingsTabsToggleArrow">▾</span>
+          </button>
+          <div class="settings-tabs-inner">
+            <nav class="seg-tabs" aria-label="設定分類導覽">
+              <div class="settings-nav-group">
+                <div class="settings-nav-group-title">外觀與伴侶</div>
+                <button class="seg-tab active" type="button" data-stab="system">介面與連線</button>
+                <button class="seg-tab" type="button" data-stab="tts">語音合成（TTS）</button>
+                <button class="seg-tab" type="button" data-stab="live2d">Live2D 模型與動作</button>
+              </div>
+              <div class="settings-nav-group">
+                <div class="settings-nav-group-title">模型與費用</div>
+                <button class="seg-tab" type="button" data-stab="llm">模型與 API 路由</button>
+                <button class="seg-tab" type="button" data-stab="usage">Token 與費用監控</button>
+              </div>
+              <div class="settings-nav-group">
+                <div class="settings-nav-group-title">記憶與資訊</div>
+                <button class="seg-tab" type="button" data-stab="memory">記憶與萃取調試</button>
+                <button class="seg-tab" type="button" data-stab="trends">外部熱度榜（隔離）</button>
+              </div>
+              <div class="settings-nav-group">
+                <div class="settings-nav-group-title">維運與 Agent</div>
+                <button class="seg-tab" type="button" data-stab="ops">主機控制與更新</button>
+                <button class="seg-tab" type="button" data-stab="agent">Agent 與沙盒</button>
+                <button class="seg-tab" type="button" data-stab="capabilities">系統能力總覽</button>
+              </div>
+            </nav>
+            <div id="settingsCharSelectWrap" style="display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: var(--text-muted); padding: 0 4px;">
+              <label for="characterSelect">檢視角色</label>
+              <select id="characterSelect" class="field-select" style="width: 100%; padding: 6px 10px;"></select>
+            </div>
           </div>
-          <div id="settingsCharSelectWrap" style="display: inline-flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text-muted);">
-            <label for="characterSelect">檢視角色</label>
-            <select id="characterSelect" class="field-select" style="flex: none; min-width: 130px; padding: 6px 10px;"></select>
-          </div>
-        </div>
-      </div>
+        </aside>
 
-      <div class="settings-scroll nice-scroll">
-        <div class="settings-container">
-          <div id="actionFeedback" class="action-feedback"></div>
+        <div class="settings-scroll nice-scroll">
+          <div class="settings-container">
+            <div id="actionFeedback" class="action-feedback"></div>
 
-          <!-- 子頁 1：系統與介面 -->
+            <!-- 子頁：語音合成（TTS） -->
+            <div id="stab-tts" class="hidden" style="display: flex; flex-direction: column; gap: 14px;">
+              <div class="panel-card glass">
+                <div class="panel-card-title" style="display:flex;justify-content:space-between;align-items:center;">
+                  <span>語音合成側車與備援供應商</span>
+                  <span id="ttsSidecarBadge" class="mode-pill">載入中…</span>
+                </div>
+
+                <div class="setting-row">
+                  <div>
+                    <div class="setting-title">語音側車即時連線狀態</div>
+                    <div class="setting-desc">與 Live2D 口型毫秒同步；夜間卸載或離線時自動降級為備援語音或文字模擬口型</div>
+                  </div>
+                  <div style="display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                    <span class="glass glass-pill-btn" style="cursor: default;">
+                      <span id="ttsStatusDot" class="status-dot muted"></span>
+                      <span id="ttsStatusText">檢查中...</span>
+                    </span>
+                    <button id="refreshTtsStatusBtn" class="mini-pill-btn" type="button">重測</button>
+                  </div>
+                </div>
+
+                <div class="setting-row">
+                  <div>
+                    <div class="setting-title">主 TTS 供應商（TTS_PROVIDER）</div>
+                    <div class="setting-desc">預設使用 genie；可熱切換並持久保存，重啟後不重置</div>
+                  </div>
+                  <select id="ttsProviderSelect" class="field-select" style="min-width: 210px;">
+                    <option value="genie">genie（Genie-TTS 側車，預設）</option>
+                    <option value="bibibobo">bibibobo（內建低消耗）</option>
+                    <option value="gpt_sovits">gpt_sovits（官方 api_v2.py）</option>
+                    <option value="openai_compat">openai_compat（/audio/speech）</option>
+                    <option value="disabled">disabled（停用）</option>
+                  </select>
+                </div>
+
+                <div class="setting-row">
+                  <div>
+                    <div class="setting-title">備援 TTS 供應商（TTS_FALLBACK_PROVIDER）</div>
+                    <div class="setting-desc">預設使用 bibibobo；主側車離線、夜間卸載或單句合成失敗時自動接手</div>
+                  </div>
+                  <select id="ttsFallbackSelect" class="field-select" style="min-width: 210px;">
+                    <option value="bibibobo">bibibobo（低消耗備援，預設）</option>
+                    <option value="openai_compat">openai_compat</option>
+                    <option value="disabled">disabled（不啟用備援）</option>
+                  </select>
+                </div>
+
+                <div class="setting-row">
+                  <div>
+                    <div class="setting-title">主側車位址（TTS_BASE_URL）</div>
+                    <div class="setting-desc">供 gpt_sovits / genie / openai_compat 使用（bibibobo 免填）</div>
+                  </div>
+                  <input id="ttsBaseUrlInput" type="text" class="field-input" placeholder="http://127.0.0.1:9880" style="min-width: 240px;" />
+                </div>
+
+                <div class="setting-row" id="ttsPowerControlRow">
+                  <div>
+                    <div class="setting-title">
+                      TTS 容器電源（Host Ops Bridge）
+                      <span id="ttsPowerStateBadge" class="mode-pill" style="margin-left:6px;">未納管</span>
+                    </div>
+                    <div id="ttsPowerDetail" class="setting-desc">未設定 OPS_BRIDGE_URL 時維持停用降級</div>
+                  </div>
+                  <div style="display:inline-flex;gap:8px;flex-wrap:wrap;">
+                    <button id="ttsPowerToggleBtn" class="glass glass-pill-btn" type="button" disabled>喚醒容器</button>
+                    <button id="ttsPowerRestartBtn" class="glass glass-pill-btn" type="button" disabled>重啟</button>
+                  </div>
+                </div>
+
+                <div class="setting-row">
+                  <div id="ttsSidecarDetail" class="setting-desc">狀態檢查中…</div>
+                  <div style="display:inline-flex;gap:8px;flex-wrap:wrap;">
+                    <button id="ttsSidecarSaveBtn" class="primary-pill-btn" type="button">套用並重測</button>
+                    <a href="/static/kuro_voice_designer.html" target="_blank" class="glass glass-pill-btn" style="text-decoration:none;">開啟聲線手搓工具 ↗</a>
+                  </div>
+                </div>
+              </div>
+
+              <div class="panel-card glass">
+                <div class="panel-card-title"><span>bibibobo 角色音色綁定與 JSON 上傳</span></div>
+                <div class="setting-desc">未綁定的角色會自動套用 <code>_default</code> 預設聲線；上傳從手搓工具導出的 JSON 即可即時綁定。</div>
+
+                <div class="setting-row" style="flex-wrap:wrap;gap:10px;">
+                  <div style="display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                    <label for="bibiboboTargetSelect" style="font-size:12px;color:var(--text-muted);">綁定對象</label>
+                    <select id="bibiboboTargetSelect" class="field-select" style="min-width:150px;"></select>
+                    <input id="bibiboboFileInput" type="file" accept=".json,application/json" style="font-size:12px;max-width:220px;" />
+                  </div>
+                  <button id="bibiboboUploadBtn" class="primary-pill-btn" type="button">上傳並綁定</button>
+                </div>
+
+                <div id="bibiboboVoiceList" style="display:flex;flex-direction:column;gap:8px;"></div>
+              </div>
+            </div>
+
+          <!-- 子頁 1：介面與連線 -->
           <div id="stab-system" class="panel-card glass">
             <div class="panel-card-title"><span>介面外觀與連線狀態</span></div>
             <div class="setting-row">
               <div>
                 <div class="setting-title">外觀主題</div>
-                <div class="setting-desc">純黑（OLED 極簡深色）或 略偏米白色（溫潤護眼）</div>
+                <div class="setting-desc">純黑（OLED 極簡深色）或略偏米白色（溫潤護眼）</div>
               </div>
               <div class="theme-seg">
                 <button class="theme-chip active" type="button" data-theme-set="dark">純黑</button>
@@ -2418,20 +2677,6 @@
 
             <div class="setting-row">
               <div>
-                <div class="setting-title">Genie-TTS 語音合成側車</div>
-                <div class="setting-desc">與 Live2D 口型毫秒同步；夜間卸載或離線時自動降級為文字模擬口型</div>
-              </div>
-              <div style="display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap;">
-                <span class="glass glass-pill-btn" style="cursor: default;">
-                  <span id="ttsStatusDot" class="status-dot muted"></span>
-                  <span id="ttsStatusText">檢查中...</span>
-                </span>
-                <button id="refreshTtsStatusBtn" class="mini-pill-btn" type="button">重測</button>
-              </div>
-            </div>
-
-            <div class="setting-row">
-              <div>
                 <div class="setting-title">WebSocket 即時連線</div>
                 <div class="setting-desc">對話串流與工具事件通道狀態</div>
               </div>
@@ -2440,37 +2685,32 @@
                 <span id="wsStatusText">初始化中</span>
               </span>
             </div>
+          </div>
 
-            <div class="setting-row">
-              <div>
-                <div class="setting-title">背景 LLM 護欄與萃取游標</div>
-                <div class="setting-desc">控管每日背景模型額度與最新已萃取訊息游標</div>
+          <!-- 子頁：主機控制與更新（WOL 與 DIUN） -->
+          <div id="stab-ops" class="hidden" style="display: flex; flex-direction: column; gap: 14px;">
+            <!-- 內網裝置喚醒（Host Ops Bridge 純控制面；未啟用或無裝置時維持隱藏） -->
+            <div id="wolControlSection" class="panel-card glass hidden">
+              <div class="panel-card-title">
+                <span>內網裝置喚醒（Host Ops Bridge）</span>
+                <button id="refreshWolDevicesBtn" class="mini-pill-btn" type="button">全部重測</button>
               </div>
-              <div style="display: flex; gap: 8px; flex-wrap: wrap;">
-                <span class="mode-pill">今日額度 <strong id="guardBudget">0 / 50</strong></span>
-                <span class="mode-pill">游標 <strong id="guardCursor">#0</strong></span>
+              <div class="setting-desc" style="margin-top: -6px;">
+                純控制面硬體電源喚醒，不經過對話視窗、不入腦、不寫入任何記憶資料庫
               </div>
+              <div id="wolDeviceList" style="display: flex; flex-direction: column; gap: 8px;"></div>
             </div>
 
-            <div class="setting-row">
-              <div>
-                <div class="setting-title">外部迷因熱度榜（TrendRadar）</div>
-                <div class="setting-desc" id="trendRadarToggleDesc">關閉時跳過排程、手動更新、迷因庫時間衰減與詞典查詢，減少背景 API 調用</div>
+            <!-- Docker 維運與 DIUN 映像更新待人工核准佇列 -->
+            <div id="diunUpdatesSection" class="panel-card glass">
+              <div class="panel-card-title">
+                <span>Docker 映像更新審核（DIUN + Host Ops Bridge）</span>
+                <button id="refreshDiunUpdatesBtn" class="mini-pill-btn" type="button">重新整理</button>
               </div>
-              <button id="toggleTrendRadarBtn" class="glass glass-pill-btn" type="button">讀取中...</button>
-            </div>
-
-            <div class="setting-row">
-              <div>
-                <div class="setting-title">長期掛機模式（防空燒與記憶凍結）</div>
-                <div class="setting-desc" id="standbyModeToggleDesc">開啟時凍結 DreamCycle 日記與所有核心記憶時間衰減；解除後自動平移時間補償（若迷因熱度榜開啟，迷因庫仍照常計算）</div>
+              <div class="setting-desc" style="margin-top: -6px;">
+                由 crazymax/diun 推送之待核准更新清單；L2 更新須人工核准且附 60 秒 Healthcheck 失敗自動 Rollback
               </div>
-              <button id="toggleStandbyModeBtn" class="glass glass-pill-btn" type="button">讀取中...</button>
-            </div>
-
-            <div id="standbyFrozenBanner" class="summary-box hidden" style="border-color: var(--border-strong);">
-              <strong>❄️ 長期掛機模式運行中：</strong>
-              <span id="standbyFrozenText">所有角色核心記憶時間衰減與日記排程已完全凍結（0 背景 LLM 消耗）。</span>
+              <div id="diunUpdatesList" style="display: flex; flex-direction: column; gap: 8px;"></div>
             </div>
           </div>
 
@@ -2559,17 +2799,41 @@
             </div>
           </div>
 
-          <!-- 子頁 2：記憶與萃取調試（完整保留所有原功能） -->
+          <!-- 子頁 2：記憶與萃取調試（含長期掛機模式與背景護欄） -->
           <div id="stab-memory" class="hidden" style="display: flex; flex-direction: column; gap: 14px;">
             <div class="panel-card glass">
               <div class="panel-card-title">
-                <span id="debugCharInfo">記憶操作工具</span>
+                <span id="debugCharInfo">記憶運作控制與背景護欄</span>
                 <div style="display: flex; flex-wrap: wrap; gap: 6px;">
                   <button id="refreshBtn" class="mini-pill-btn" type="button">重新整理</button>
                   <button id="extractBtn" class="mini-pill-btn" type="button">手動觸發萃取</button>
                   <button id="dreamBtn" class="mini-pill-btn" type="button">手動觸發日記</button>
                   <button id="exportMdBtn" class="mini-pill-btn" type="button">匯出 Markdown</button>
                 </div>
+              </div>
+
+              <div class="setting-row">
+                <div>
+                  <div class="setting-title">背景 LLM 護欄與萃取游標</div>
+                  <div class="setting-desc">控管每日背景模型額度與最新已萃取訊息游標</div>
+                </div>
+                <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                  <span class="mode-pill">今日額度 <strong id="guardBudget">0 / 50</strong></span>
+                  <span class="mode-pill">游標 <strong id="guardCursor">#0</strong></span>
+                </div>
+              </div>
+
+              <div class="setting-row">
+                <div>
+                  <div class="setting-title">長期掛機模式（防空燒與記憶凍結）</div>
+                  <div class="setting-desc" id="standbyModeToggleDesc">開啟時凍結 DreamCycle 日記與所有核心記憶時間衰減；解除後自動平移時間補償（若迷因熱度榜開啟，迷因庫仍照常計算）</div>
+                </div>
+                <button id="toggleStandbyModeBtn" class="glass glass-pill-btn" type="button">讀取中...</button>
+              </div>
+
+              <div id="standbyFrozenBanner" class="summary-box hidden" style="border-color: var(--border-strong);">
+                <strong>長期掛機模式運行中：</strong>
+                <span id="standbyFrozenText">所有角色核心記憶時間衰減與日記排程已完全凍結（0 背景 LLM 消耗）。</span>
               </div>
             </div>
 
@@ -2621,27 +2885,36 @@
             </div>
           </div>
 
-          <!-- 子頁 3：外部迷因熱度榜（隔離書架） -->
-          <div id="stab-trends" class="panel-card glass hidden">
-            <div class="panel-card-title">
-              <span>外部迷因熱度榜（只記不入腦，與角色記憶隔離）<span id="trendCountBadge"></span></span>
-              <button id="refreshTrendsBtn" class="mini-pill-btn" type="button">手動更新熱點</button>
+          <!-- 子頁 3：外部迷因熱度榜（隔離書架＋開關合一） -->
+          <div id="stab-trends" class="hidden" style="display: flex; flex-direction: column; gap: 14px;">
+            <div class="panel-card glass">
+              <div class="panel-card-title">
+                <span>外部迷因熱度榜（只記不入腦，與角色記憶隔離）<span id="trendCountBadge"></span></span>
+                <button id="refreshTrendsBtn" class="mini-pill-btn" type="button">手動更新熱點</button>
+              </div>
+              <div class="setting-row">
+                <div>
+                  <div class="setting-title">啟用外部迷因熱度榜（TrendRadar）</div>
+                  <div class="setting-desc" id="trendRadarToggleDesc">關閉時跳過排程、手動更新、迷因庫時間衰減與詞典查詢，減少背景 API 調用</div>
+                </div>
+                <button id="toggleTrendRadarBtn" class="glass glass-pill-btn" type="button">讀取中...</button>
+              </div>
+              <ul id="trendList" class="item-list">
+                <li class="muted-empty">尚無外部熱點資料</li>
+              </ul>
             </div>
-            <ul id="trendList" class="item-list">
-              <li class="muted-empty">尚無外部熱點資料</li>
-            </ul>
           </div>
 
-          <!-- 子頁 4：AgentHost 狀態與跨項目技術備忘（agent_notes） -->
+          <!-- 子頁 4：Agent 與沙盒（雙引擎狀態、沙盒 Skill 審核、預設摺疊技術備忘） -->
           <div id="stab-agent" class="hidden" style="display: flex; flex-direction: column; gap: 14px;">
             <div class="panel-card glass">
               <div class="panel-card-title">
-                <span>AgentHost 與 Herdr Bridge 狀態</span>
+                <span>AgentHost 與雙引擎執行環境狀態</span>
                 <button id="refreshAgentStatusBtn" class="mini-pill-btn" type="button">重新檢測</button>
               </div>
               <div class="kv-grid">
                 <div class="kv-box">
-                  <div class="kv-label">Bridge / Herdr 狀態</div>
+                  <div class="kv-label">雙引擎 / Ops Bridge 狀態</div>
                   <div id="agentStatusHealth" class="kv-value">檢測中...</div>
                 </div>
                 <div class="kv-box">
@@ -2655,27 +2928,46 @@
               </div>
             </div>
 
-            <div class="panel-card glass">
+            <!-- 沙盒 Skill 審核佇列（staging → published） -->
+            <div id="sandboxSkillsSection" class="panel-card glass">
               <div class="panel-card-title">
-                <span>跨項目技術備忘（agent_notes，手動管理不自動亂萃取）<span id="agentNotesCountBadge"></span></span>
-                <button id="refreshAgentNotesBtn" class="mini-pill-btn" type="button">重新整理</button>
+                <span>沙盒 Skill 審核（staging → published）</span>
+                <button id="refreshSandboxSkillsBtn" class="mini-pill-btn" type="button">重新整理</button>
               </div>
-              <form id="addAgentNoteForm" class="core-form">
-                <div class="core-form-row">
-                  <select id="newAgentNoteScope" class="field-select" style="flex: 0 0 220px;">
-                    <option value="global">全域（global）</option>
-                  </select>
-                  <input id="newAgentNoteTitle" class="field-input" type="text" placeholder="備忘標題（如：NAS Docker 部署慣例）..." />
-                </div>
-                <div class="core-form-row">
-                  <input id="newAgentNoteContent" class="field-input" type="text" placeholder="備忘內容（精簡技術規範、環境慣例或注意事項）..." />
-                  <button id="addAgentNoteBtn" class="primary-pill-btn" type="submit">＋ 新增備忘</button>
-                </div>
-              </form>
-              <ul id="agentNotesList" class="item-list">
-                <li class="muted-empty">尚無跨項目技術備忘</li>
-              </ul>
+              <div class="setting-desc" style="margin-top: -6px;">
+                檢視沙盒產出的待審核 Skill；核准通過 AST 安全掃描後即刻熱掛載給主 Agent 調用
+              </div>
+              <div id="sandboxSkillsList" style="display: flex; flex-direction: column; gap: 8px;"></div>
             </div>
+
+            <!-- 進階：跨項目技術備忘（預設收合，僅協調模式使用） -->
+            <details class="settings-advanced-details">
+              <summary>
+                <span>進階：跨項目技術備忘（agent_notes，僅協調模式注入）<span id="agentNotesCountBadge"></span></span>
+                <span style="font-size: 11px; color: var(--text-muted);">展開管理 ▾</span>
+              </summary>
+              <div style="display: flex; flex-direction: column; gap: 10px;">
+                <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px;">
+                  <span class="setting-desc">手動記錄跨專案技術慣例，不自動萃取；預設直通模式不會用到此區塊。</span>
+                  <button id="refreshAgentNotesBtn" class="mini-pill-btn" type="button">重新整理</button>
+                </div>
+                <form id="addAgentNoteForm" class="core-form">
+                  <div class="core-form-row">
+                    <select id="newAgentNoteScope" class="field-select" style="flex: 0 0 220px;">
+                      <option value="global">全域（global）</option>
+                    </select>
+                    <input id="newAgentNoteTitle" class="field-input" type="text" placeholder="備忘標題（如：NAS Docker 部署慣例）..." />
+                  </div>
+                  <div class="core-form-row">
+                    <input id="newAgentNoteContent" class="field-input" type="text" placeholder="備忘內容（精簡技術規範、環境慣例或注意事項）..." />
+                    <button id="addAgentNoteBtn" class="primary-pill-btn" type="submit">＋ 新增備忘</button>
+                  </div>
+                </form>
+                <ul id="agentNotesList" class="item-list">
+                  <li class="muted-empty">尚無跨項目技術備忘</li>
+                </ul>
+              </div>
+            </details>
           </div>
 
           <!-- 子頁 5：Token 與費用監控 -->
@@ -2710,6 +3002,26 @@
                   <div class="kv-label">錯誤次數</div>
                   <div id="kpiErrorCalls" class="kv-value">0</div>
                   <div class="kpi-sub">含觸發自動回退</div>
+                </div>
+              </div>
+            </div>
+
+            <div class="panel-card glass" id="exaBudgetCard">
+              <div class="panel-card-title">
+                <span>Exa 搜尋月度額度監控（UTC 月結）</span>
+                <span id="exaBudgetBadge" class="mini-pill-btn" style="pointer-events: none;">未設定 EXA_API_KEY</span>
+              </div>
+              <div style="display: flex; flex-direction: column; gap: 8px; font-size: 12.5px;">
+                <div style="display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap;">
+                  <span id="exaTotalSpendText">本月真實扣款：$0.0000 / $9.0000</span>
+                  <span id="exaResetUtcText" style="color: var(--text-secondary);">UTC 重置：--</span>
+                </div>
+                <div style="width: 100%; height: 8px; border-radius: 999px; background: rgba(128,128,128,0.18); overflow: hidden;">
+                  <div id="exaTotalProgressBar" style="height: 100%; width: 0%; background: var(--accent-agent); transition: width 0.25s ease;"></div>
+                </div>
+                <div style="display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; color: var(--text-secondary); font-size: 12px;">
+                  <span id="exaTrendSpendText">迷因雷達子額度：$0.0000 / $2.5000</span>
+                  <span id="exaBreakdownText">日常搜尋 $0.0000 · 網頁備援 $0.0000 · 0 次</span>
                 </div>
               </div>
             </div>
@@ -2765,6 +3077,62 @@
 
             <div class="panel-card glass">
               <div class="panel-card-title">
+                <span>AGY CLI 執行模型與思考強度（免重啟立即生效）</span>
+                <button id="saveAgySettingsBtn" class="primary-pill-btn" type="button">套用 AGY 設定</button>
+              </div>
+              <div class="setting-desc" style="margin-top: -6px;">
+                指定 AgentHost 呼叫宿主機 <code>agy</code> 時使用的 <code>--model</code> 與 <code>--effort</code>，避免預設無條件消耗高耗模型週額度（若模型 ID 已含 <code>-low/-medium/-high/-xhigh</code> 後綴，後端將自動略過 <code>--effort</code> 以免衝突）。
+              </div>
+              <div class="core-form-row">
+                <div class="field-group" style="flex: 1.5;">
+                  <label class="field-label" for="agyModelSelect">AGY 模型（--model）</label>
+                  <select id="agyModelSelect" class="field-select">
+                    <option value="">跟隨 AGY CLI / 宿主機預設</option>
+                    <option value="gemini-4-hydrogen-low">Gemini 4 Hydrogen (Low) — 最省額度</option>
+                    <option value="gemini-4-hydrogen-medium">Gemini 4 Hydrogen (Medium) — 推薦日常</option>
+                    <option value="gemini-4-hydrogen-high">Gemini 4 Hydrogen (High)</option>
+                    <option value="gemini-4-hydrogen-xhigh">Gemini 4 Hydrogen (XHigh)</option>
+                    <option value="gemini-4-neon-low">Gemini 4 Neon (Low)</option>
+                    <option value="gemini-4-neon-medium">Gemini 4 Neon (Medium)</option>
+                    <option value="gemini-4-neon-high">Gemini 4 Neon (High)</option>
+                    <option value="gemini-4-neon-xhigh">Gemini 4 Neon (XHigh)</option>
+                    <option value="gemini-4-carbon-low">Gemini 4 Carbon (Low)</option>
+                    <option value="gemini-4-carbon-medium">Gemini 4 Carbon (Medium)</option>
+                    <option value="gemini-4-carbon-high">Gemini 4 Carbon (High)</option>
+                    <option value="gemini-pro-orchestrator-neon">Orchestrator (Neon)</option>
+                    <option value="gemini-pro-orchestrator">Orchestrator (Carbon)</option>
+                    <option value="gemini-pro-orchestrator-argon">Orchestrator (Argon)</option>
+                    <option value="claude-sonnet-5-5-low">Claude Sonnet 5.5 (Low)</option>
+                    <option value="claude-sonnet-5-5-medium">Claude Sonnet 5.5 (Medium)</option>
+                    <option value="claude-sonnet-5-5-high">Claude Sonnet 5.5 (High)</option>
+                    <option value="claude-opus-5-5-low">Claude Opus 5.5 (Low)</option>
+                    <option value="claude-opus-5-5-medium">Claude Opus 5.5 (Medium)</option>
+                    <option value="claude-opus-5-5-high">Claude Opus 5.5 (High)</option>
+                    <option value="__custom__">自訂模型 ID…</option>
+                  </select>
+                </div>
+                <div id="agyModelCustomWrap" class="field-group hidden" style="flex: 1.2;">
+                  <label class="field-label" for="agyModelCustomInput">自訂模型 ID</label>
+                  <input id="agyModelCustomInput" class="field-input" type="text" placeholder="如 gemini-4-hydrogen-medium" />
+                </div>
+                <div class="field-group" style="flex: 0.9;">
+                  <label class="field-label" for="agyEffortSelect">思考強度（--effort）</label>
+                  <select id="agyEffortSelect" class="field-select">
+                    <option value="">預設（不指定）</option>
+                    <option value="none">none（關閉）</option>
+                    <option value="low">low（低）</option>
+                    <option value="medium">medium（中）</option>
+                    <option value="high">high（高）</option>
+                    <option value="xhigh">xhigh（極高）</option>
+                    <option value="max">max（最高）</option>
+                  </select>
+                </div>
+              </div>
+              <div id="agySettingsStatusHint" class="setting-desc" style="margin-top: 2px;"></div>
+            </div>
+
+            <div class="panel-card glass">
+              <div class="panel-card-title">
                 <span>.env.secrets 金鑰引用清單（僅顯示變數名與末 4 碼遮罩）</span>
                 <button id="refreshKeysBtn" class="mini-pill-btn" type="button">重新掃描金鑰</button>
               </div>
@@ -2816,6 +3184,16 @@
                     <select id="profApiKeyRef" class="field-select"></select>
                   </div>
                   <div class="field-group">
+                    <label class="field-label" for="profThinkingLevel">思考程度（thinking_level）</label>
+                    <select id="profThinkingLevel" class="field-select">
+                      <option value="low" selected>低 (low)</option>
+                      <option value="off">關閉 (off)</option>
+                      <option value="medium">中 (medium)</option>
+                      <option value="high">高 (high)</option>
+                      <option value="default">模型預設 (default)</option>
+                    </select>
+                  </div>
+                  <div class="field-group">
                     <label class="field-label" for="profServiceTier">處理層級（service_tier）</label>
                     <select id="profServiceTier" class="field-select">
                       <option value="standard">標準 (standard)</option>
@@ -2825,7 +3203,7 @@
                 </div>
 
                 <div class="routing-slot-desc" style="margin-top: -2px;">
-                  Flex 通常為標準價 5 折但延遲較高，建議僅用於背景任務與字幕翻譯，並搭配標準層作回退。
+                  Gemini 3.8 / 4 系列不支援關閉（off），系統會自動防呆改為低（low）；Flex 通常為標準價 5 折但延遲較高，建議僅用於背景任務與字幕翻譯並搭配標準層回退。
                 </div>
 
                 <div id="discoveredModelsRow" class="core-form-row hidden">
@@ -2909,6 +3287,7 @@
             </div>
           </div>
         </div>
+      </div>
       </div>
     </section>
 
@@ -3030,10 +3409,11 @@
       agentProjectStatusBadge: document.getElementById("agentProjectStatusBadge"),
       agentProjectCwdText: document.getElementById("agentProjectCwdText"),
       agentWorkspaceBadge: document.getElementById("agentWorkspaceBadge"),
+      agentDispatchModeBtn: document.getElementById("agentDispatchModeBtn"),
       agentEngineSelect: document.getElementById("agentEngineSelect"),
       agentCancelTurnBtn: document.getElementById("agentCancelTurnBtn"),
-      agentCompleteProjectBtn: document.getElementById("agentCompleteProjectBtn"),
       agentArchiveProjectBtn: document.getElementById("agentArchiveProjectBtn"),
+      agentDeleteProjectBtn: document.getElementById("agentDeleteProjectBtn"),
 
       chatScroll: document.getElementById("chatScroll"),
       chatMessages: document.getElementById("chatMessages"),
@@ -3766,33 +4146,58 @@
       el.settingsPageView.classList.toggle("hidden", state.page !== "settings");
       if (state.page === "settings") {
         setDrawer(false);
+        setSettingsSubTab(state.settingsSubTab || "system");
         refreshMemory({ syncChatHistory: false });
         refreshTrends();
         refreshTtsStatus({ force: true });
         refreshAgentStatus();
         refreshAgentNotes();
         refreshRuntimeSettings();
+      } else {
+        stopAllWolPolling();
       }
     }
 
     function setSettingsSubTab(tab) {
       state.settingsSubTab = tab;
+      let activeLabel = tab;
       document.querySelectorAll(".seg-tab").forEach((btn) => {
-        btn.classList.toggle("active", btn.dataset.stab === tab);
+        const isActive = btn.dataset.stab === tab;
+        btn.classList.toggle("active", isActive);
+        if (isActive) activeLabel = btn.textContent.trim();
       });
-      ["system", "live2d", "usage", "llm", "capabilities", "memory", "trends", "agent"].forEach((key) => {
+      const toggleLabel = document.getElementById("settingsTabsToggleLabel");
+      if (toggleLabel) toggleLabel.textContent = `設定分類：${activeLabel}`;
+      const tabsBar = document.getElementById("settingsTabsBar");
+      const toggleBtn = document.getElementById("settingsTabsToggleBtn");
+      const toggleArrow = document.getElementById("settingsTabsToggleArrow");
+      if (tabsBar) tabsBar.classList.add("collapsed");
+      if (toggleBtn) toggleBtn.setAttribute("aria-expanded", "false");
+      if (toggleArrow) toggleArrow.textContent = "▾";
+
+      ["system", "tts", "live2d", "usage", "llm", "capabilities", "memory", "trends", "ops", "agent"].forEach((key) => {
         const panel = document.getElementById(`stab-${key}`);
         if (panel) panel.classList.toggle("hidden", key !== tab);
       });
-      // 全域設定分頁自動隱藏「檢視角色」選單，切回角色相關分頁再顯示
+      // 僅在與角色直接相關的分頁顯示「檢視角色」選單，其餘全域分頁自動隱藏
       const charWrap = document.getElementById("settingsCharSelectWrap");
       if (charWrap) {
-        const hideCharSelect = ["usage", "llm", "capabilities"].includes(tab);
-        charWrap.classList.toggle("hidden", hideCharSelect);
+        const showCharSelect = ["memory", "live2d"].includes(tab);
+        charWrap.classList.toggle("hidden", !showCharSelect);
       }
-      if (tab === "agent") {
+      if (tab === "ops") {
+        void refreshWolDevicesPanel({ forceStatus: false });
+        void refreshDiunUpdatesPanel();
+      } else {
+        stopAllWolPolling();
+      }
+      if (tab === "tts") {
+        void refreshTtsStatus({ force: false });
+        void refreshTtsSidecarPanel();
+      } else if (tab === "agent") {
         refreshAgentStatus();
         refreshAgentNotes();
+        void refreshSandboxSkillsPanel();
       } else if (tab === "live2d") {
         void refreshLive2DBindingPanel();
       } else if (tab === "usage") {
@@ -4137,23 +4542,35 @@
         el.ambientOrb.style.background = "var(--glow-agent)";
         el.orbModeDot.style.background = "var(--accent-agent)";
         const proj = state.activeAgentProject;
+        const projIsArchived = Boolean(proj && (proj.lifecycle === "archived" || proj.status === "archived"));
+        const projStateLabel = proj
+          ? (projIsArchived ? "已封存" : (proj.dynamic_state_label_zh || proj.status_label_zh || proj.status))
+          : "";
         el.headerTitle.textContent = proj ? proj.title : "Agent 項目聊天室";
         el.headerModePill.className = "mode-pill agent";
         el.headerModePill.textContent = proj
-          ? `#${proj.id} · ${proj.status_label_zh || proj.status}`
+          ? `#${proj.id} · ${projStateLabel}`
           : "全域隔離工作空間";
         el.newSessionBtnLabel.textContent = "＋ 新項目";
         el.newSessionBtn.disabled = state.agentIsStreaming;
         el.live2dStageLabel.textContent = "Live2D · 待機中";
         el.messageInput.placeholder = proj
-          ? "輸入技術需求、除錯指令或續聊內容（Enter 送出）..."
+          ? (projIsArchived
+            ? "此項目已封存，請先點右上方「恢復開啟」後再續聊..."
+            : "輸入技術需求、除錯指令或續聊內容（Enter 送出）...")
           : "請從左側選擇歷史項目，或點「＋ 新項目」建立工作空間...";
-        el.sendBtn.disabled = state.agentIsStreaming || !proj;
+        el.sendBtn.disabled = state.agentIsStreaming || !proj || projIsArchived;
         el.agentCancelTurnBtn.classList.toggle("hidden", !state.agentIsStreaming);
         if (proj) {
-          el.agentProjectStatusBadge.textContent = proj.status_label_zh || proj.status;
+          el.agentProjectStatusBadge.textContent = projStateLabel;
           el.agentProjectCwdText.textContent = proj.cwd || "-";
           el.agentProjectCwdText.title = proj.cwd || "";
+          if (el.agentArchiveProjectBtn) {
+            el.agentArchiveProjectBtn.textContent = projIsArchived ? "恢復開啟" : "封存";
+            el.agentArchiveProjectBtn.title = projIsArchived
+              ? "重新開啟此已封存項目"
+              : "封存此技術項目";
+          }
         }
       }
 
@@ -4265,13 +4682,27 @@
         el.drawerActionBtn.textContent = "＋ 新項目";
         el.drawerActionBtn.classList.remove("hidden");
 
-        const waitingList = state.agentProjects.filter((p) => p.status === "waiting_approval");
-        const activeList = state.agentProjects.filter((p) => p.status === "active");
-        const finishedList = state.agentProjects.filter(
-          (p) => p.status === "completed" || p.status === "failed" || p.status === "archived"
-        );
+        const isArchivedProj = (p) => p.lifecycle === "archived" || p.status === "archived";
+        const dynamicRank = { needs_attention: 0, running: 1, failed: 2, idle: 3 };
+        const dynamicDotClass = {
+          needs_attention: "warn",
+          running: "ok",
+          failed: "err",
+          idle: "muted",
+        };
+        const openList = state.agentProjects
+          .filter((p) => !isArchivedProj(p))
+          .sort((a, b) => {
+            const ra = dynamicRank[a.dynamic_state || "idle"] ?? 3;
+            const rb = dynamicRank[b.dynamic_state || "idle"] ?? 3;
+            if (ra !== rb) return ra - rb;
+            return String(b.last_active_at || b.updated_at || "").localeCompare(
+              String(a.last_active_at || a.updated_at || "")
+            );
+          });
+        const archivedList = state.agentProjects.filter((p) => isArchivedProj(p));
 
-        const appendGroup = (label, list, dotClass) => {
+        const appendGroup = (label, list, fixedDotClass) => {
           const head = document.createElement("div");
           head.className = "section-label";
           head.style.marginTop = "8px";
@@ -4286,9 +4717,18 @@
             return;
           }
           for (const p of list) {
+            const rowWrap = document.createElement("div");
+            rowWrap.className = "history-item-row";
+
             const btn = document.createElement("button");
             btn.type = "button";
             btn.className = "history-item" + (state.activeAgentProjectId === p.id ? " active" : "");
+
+            const dynState = p.dynamic_state || "idle";
+            const dotClass = fixedDotClass || dynamicDotClass[dynState] || "muted";
+            const stateLabel = isArchivedProj(p)
+              ? "已封存"
+              : (p.dynamic_state_label_zh || p.status_label_zh || dynState);
 
             const titleRow = document.createElement("div");
             titleRow.className = "history-title";
@@ -4304,7 +4744,7 @@
             const metaRow = document.createElement("div");
             metaRow.className = "history-meta";
             const left = document.createElement("span");
-            left.textContent = `#${p.id} · ${p.status_label_zh || p.status}`;
+            left.textContent = `#${p.id} · ${stateLabel}`;
             const right = document.createElement("span");
             right.textContent = formatShortTime(p.last_active_at || p.updated_at);
             metaRow.appendChild(left);
@@ -4316,13 +4756,26 @@
               setDrawer(false);
               void openAgentProject(p.id);
             });
-            el.drawerListBody.appendChild(btn);
+
+            const delBtn = document.createElement("button");
+            delBtn.type = "button";
+            delBtn.className = "history-delete-btn";
+            delBtn.title = `刪除「${p.title || `項目 #${p.id}`}」`;
+            delBtn.setAttribute("aria-label", `刪除項目 #${p.id}`);
+            delBtn.innerHTML = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path><path d="M10 11v6"></path><path d="M14 11v6"></path><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"></path></svg>`;
+            delBtn.addEventListener("click", (ev) => {
+              ev.stopPropagation();
+              void deleteAgentProject(p.id, p.title || `項目 #${p.id}`);
+            });
+
+            rowWrap.appendChild(btn);
+            rowWrap.appendChild(delBtn);
+            el.drawerListBody.appendChild(rowWrap);
           }
         };
 
-        appendGroup("待審批", waitingList, "warn");
-        appendGroup("進行中", activeList, "ok");
-        appendGroup("已完成", finishedList, "muted");
+        appendGroup("開啟中", openList, null);
+        appendGroup("已封存", archivedList, "muted");
       }
     }
 
@@ -4352,7 +4805,7 @@
         const data = await res.json();
         state.viewingSessionId = sessionId;
         state.viewingSessionTitle = title || `Session #${sessionId}`;
-        el.readonlyBannerText.textContent = `📖 正在唯讀回顧：${state.viewingSessionTitle}（${formatShortTime(data.last_active_at)}）`;
+        el.readonlyBannerText.textContent = `正在唯讀回顧：${state.viewingSessionTitle}（${formatShortTime(data.last_active_at)}）`;
         updateChromeUi();
 
         const msgs = data.messages || [];
@@ -4441,6 +4894,14 @@
     };
 
     function disconnectAgentWebSocket() {
+      if (state.agentWsPingTimer) {
+        clearInterval(state.agentWsPingTimer);
+        state.agentWsPingTimer = null;
+      }
+      if (state.agentWsReconnectTimer) {
+        clearTimeout(state.agentWsReconnectTimer);
+        state.agentWsReconnectTimer = null;
+      }
       if (state.agentWs) {
         state.agentWs.onclose = null;
         state.agentWs.close();
@@ -4460,18 +4921,19 @@
         const data = await res.json();
         state.agentStatus = data;
 
+        const enginesList = Array.isArray(data.supported_engines) ? data.supported_engines : [];
         const healthText = !data.bridge_configured
-          ? "未設定 Bridge（離線降級）"
+          ? "雙引擎未啟用（離線降級）"
           : (data.bridge_online
-            ? (data.herdr_alive
-              ? `在線 · Herdr ${data.herdr_version || "存活"}`
-              : "Bridge 在線 · Herdr 未啟動")
-            : `Bridge 離線（${data.error || "無法連線"}）`);
+            ? (data.ops_bridge_alive
+              ? (enginesList.length ? `在線 · 雙引擎就緒（${enginesList.join(" / ")}）` : "在線 · 雙引擎就緒")
+              : "Ops Bridge 在線 · 執行模組未啟用")
+            : `Ops Bridge 離線（${data.error || "無法連線"}）`);
         el.agentStatusHealth.textContent = healthText;
-        el.drawerBridgeSummary.textContent = `Bridge：${healthText}`;
+        el.drawerBridgeSummary.textContent = `執行環境：${healthText}`;
         el.agentStatusEngines.textContent = (data.supported_engines || []).length
           ? data.supported_engines.join(" / ")
-          : "codex / pi（待機）";
+          : "pi / agy（待機）";
         const cwds = data.allowed_cwds || [];
         el.agentStatusCwds.textContent = cwds.length ? cwds.join(" 、 ") : "（尚未設定 AGENT_ALLOWED_CWDS）";
 
@@ -4505,7 +4967,7 @@
           const matched = state.agentProjects.find((p) => p.id === state.activeAgentProjectId);
           if (matched) state.activeAgentProject = matched;
         }
-        renderDrawerList();
+        updateChromeUi();
       } catch (err) {
         showFeedback(`讀取 Agent 項目清單失敗：${err.message}`);
       }
@@ -4641,8 +5103,18 @@
       return details;
     }
 
-    function appendAgentMessageRow(role, content, { engine = null, createdAt = "", meta = null } = {}) {
+    function appendAgentMessageRow(role, content, { engine = null, createdAt = "", meta = null, messageId = null } = {}) {
       removeEmptyState();
+      if (messageId != null) {
+        const existing = el.chatMessages.querySelector(`[data-agent-message-id="${messageId}"]`);
+        if (existing) {
+          return { row: existing, bubble: existing.querySelector(".msg-bubble") || existing, metaEl: existing.querySelector(".msg-meta-row") };
+        }
+        const numId = Number(messageId);
+        if (Number.isFinite(numId) && numId > (state.agentLastMessageId || 0)) {
+          state.agentLastMessageId = numId;
+        }
+      }
       // 歷史／事件中的子代理原始終端輸出預設折疊為單行緊湊條，避免雜亂純文字泡泡洗版
       if (role === "worker") {
         const jobId = meta && meta.job_id != null ? meta.job_id : null;
@@ -4654,12 +5126,14 @@
           tailText: content,
           createdAt,
         });
+        if (messageId != null) details.dataset.agentMessageId = String(messageId);
         el.chatMessages.appendChild(details);
         scrollChatToBottom();
         return { row: details, bubble: details, metaEl: null };
       }
 
       const row = document.createElement("div");
+      if (messageId != null) row.dataset.agentMessageId = String(messageId);
       const cssRole = role === "user"
         ? "user"
         : (role === "system" ? "system" : "assistant");
@@ -4686,6 +5160,17 @@
         row.appendChild(metaEl);
       }
 
+      if (meta && typeof meta.raw_output === "string" && meta.raw_output.trim()) {
+        const rawDetails = buildCollapsedTerminalDetails({
+          jobId: meta.job_id || null,
+          engine: engine || null,
+          status: meta.job_status || "done",
+          tailText: meta.raw_output,
+          createdAt: createdAt || "",
+        });
+        row.appendChild(rawDetails);
+      }
+
       el.chatMessages.appendChild(row);
       scrollChatToBottom();
       return { row, bubble, metaEl };
@@ -4696,31 +5181,42 @@
       const jobId = jobInfo.job_id ?? jobInfo.id;
       if (!jobId) return;
       const status = jobInfo.status || "queued";
-      const engine = jobInfo.engine || "codex";
+      const engine = jobInfo.engine || "pi";
       const summary = jobInfo.summary || jobInfo.result_summary || jobInfo.prompt_text || "";
       const incomingTail = typeof jobInfo.tail_text === "string" && jobInfo.tail_text.trim()
         ? jobInfo.tail_text
         : "";
 
-      // 若已綁定 workspace_id，即時更新頂部狀態徽章（不再卡在「Workspace 待重建」）
+      // 若已綁定 workspace_id，更新頂部狀態徽章
       if (jobInfo.workspace_id && state.activeAgentProject) {
-        state.activeAgentProject.herdr_workspace_id = jobInfo.workspace_id;
-        el.agentWorkspaceBadge.textContent = `Workspace 活躍 (${jobInfo.workspace_id})`;
+        if (jobInfo.workspace_id === "host-ops-bridge") {
+          el.agentWorkspaceBadge.textContent = "雙引擎就緒（Ops Bridge）";
+        } else {
+          el.agentWorkspaceBadge.textContent = `執行中 (${jobInfo.workspace_id})`;
+        }
       }
 
       const existingEl = state.agentJobCards[jobId];
       const prevTail = (existingEl && existingEl.dataset.lastTail) || "";
       const effectiveTail = incomingTail || prevTail;
 
-      // 完成／失敗／中止時自動折疊為單行緊湊條（預設收合、點擊展開終端紀錄）
+      // 完成／失敗／中止時：若無終端串流尾端（例如雙引擎直通／Ops Bridge 任務），移除臨時進度條，
+      // 讓緊接著送達的完整回覆泡泡成為唯一呈現，確保即時畫面與 F5 刷新後完全一致。
       if (status === "done" || status === "failed" || status === "cancelled") {
+        if (!effectiveTail) {
+          if (existingEl && existingEl.parentNode) {
+            existingEl.parentNode.removeChild(existingEl);
+          }
+          delete state.agentJobCards[jobId];
+          return;
+        }
         const collapsed = buildCollapsedTerminalDetails({
           jobId,
           engine,
           status,
-          tailText: effectiveTail || summary,
+          tailText: effectiveTail,
         });
-        collapsed.dataset.lastTail = effectiveTail || summary;
+        collapsed.dataset.lastTail = effectiveTail;
         if (existingEl && existingEl.parentNode) {
           existingEl.parentNode.replaceChild(collapsed, existingEl);
         } else {
@@ -4812,10 +5308,12 @@
       header.className = "approval-header";
       const kindBadge = document.createElement("span");
       kindBadge.className = "approval-kind-badge";
-      kindBadge.textContent = req.kind === "blocked" ? "子 Agent 執行中求助（blocked）" : "高風險指令預審攔截";
+      kindBadge.textContent = req.kind === "blocked"
+        ? "子 Agent 執行中求助（blocked）"
+        : (req.kind === "needs_human" ? "需人工接手（登入／驗證碼／付款）" : "高風險指令預審攔截");
       const engineSpan = document.createElement("span");
       engineSpan.className = "status-badge";
-      engineSpan.textContent = `Job #${jobId} · ${req.engine || "codex"}`;
+      engineSpan.textContent = `Job #${jobId} · ${req.engine || "pi"}`;
       header.appendChild(kindBadge);
       header.appendChild(engineSpan);
       card.appendChild(header);
@@ -4832,12 +5330,19 @@
         card.appendChild(pre);
       }
 
-      const sshBar = document.createElement("div");
-      sshBar.className = "approval-ssh-bar";
-      const wsText = req.workspace_id || (state.activeAgentProject && state.activeAgentProject.herdr_workspace_id) || "尚未綁定";
-      const paneText = req.pane_id || "尚未開啟";
-      sshBar.textContent = `SSH 接管資訊 · workspace_id: ${wsText} ｜ pane_id: ${paneText}`;
-      card.appendChild(sshBar);
+      const wsText = req.workspace_id || "";
+      const paneText = req.pane_id || "";
+      if (req.engine === "ops_bridge" || wsText === "host-ops-bridge") {
+        const sshBar = document.createElement("div");
+        sshBar.className = "approval-ssh-bar";
+        sshBar.textContent = paneText ? `Host Ops Bridge 受控維運 · 目標：${paneText}` : "Host Ops Bridge 受控維運";
+        card.appendChild(sshBar);
+      } else if (wsText || paneText) {
+        const sshBar = document.createElement("div");
+        sshBar.className = "approval-ssh-bar";
+        sshBar.textContent = `執行環境資訊 · ${wsText || "雙引擎"}${paneText ? ` ｜ 目標：${paneText}` : ""}`;
+        card.appendChild(sshBar);
+      }
 
       const actionsRow = document.createElement("div");
       actionsRow.className = "approval-actions-row";
@@ -4896,7 +5401,11 @@
           if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
           card.classList.add("resolved");
           const labelMap = { approved: "已核准執行", rejected: "已拒絕", manual_input: "已透傳補充指示" };
-          statusLine.textContent = `${labelMap[decision] || decision}${note ? `（${note}）` : ""}`;
+          const runningSuffix =
+            decision === "approved" && data && data.job && data.job.status === "running"
+              ? "（背景執行中，完成後自動回報）"
+              : "";
+          statusLine.textContent = `${labelMap[decision] || decision}${runningSuffix}${note ? `（${note}）` : ""}`;
           await loadAgentProjects();
           updateChromeUi();
         } catch (err) {
@@ -4998,7 +5507,7 @@
 
         const head = document.createElement("div");
         head.className = "yt-job-head";
-        const icon = job.status === "done" ? "✅" : job.status === "failed" ? "⚠️" : "🎬";
+        const icon = job.status === "done" ? "[完成]" : job.status === "failed" ? "[失敗]" : "[處理中]";
         const titleText = job.title ? `《${job.title}》` : "YouTube 影片背景處理";
         const pct = typeof job.progress === "number" ? ` (${Math.round(job.progress)}%)` : "";
         const titleSpan = document.createElement("span");
@@ -5085,22 +5594,127 @@
       await openAgentProject(projectId);
     }
 
-    function connectAgentWebSocket(projectId) {
-      disconnectAgentWebSocket();
+    async function syncAgentProjectMessages(projectId) {
+      if (!projectId || state.mode !== "agent" || state.activeAgentProjectId !== projectId) return;
+      try {
+        const msgsRes = await fetch(`/api/agent/projects/${encodeURIComponent(projectId)}/messages?limit=120`);
+        if (!msgsRes.ok) return;
+        const msgsData = await msgsRes.json();
+        const messages = msgsData.messages || [];
+        const lastKnown = Number(state.agentLastMessageId || 0);
+        const newer = messages.filter((m) => Number(m.id || 0) > lastKnown);
+        if (!newer.length) return;
+
+        // 若有待命佔位泡泡，遇到後端已寫入之回覆即移除佔位並補上完整訊息
+        const hasServerReply = newer.some((m) => m.role !== "user");
+        if (hasServerReply && state.agentActiveRow && !state.agentActiveRow.dataset.agentMessageId) {
+          if (state.agentActiveRow.parentNode) {
+            state.agentActiveRow.parentNode.removeChild(state.agentActiveRow);
+          }
+          state.agentActiveRow = null;
+          state.agentActiveBubble = null;
+          state.agentActiveMetaEl = null;
+          state.agentActiveTextParts = [];
+          state.agentIsStreaming = false;
+        }
+        for (const m of newer) {
+          // 避免把剛才本地已渲染的 user 訊息重複畫一次
+          if (m.role === "user") {
+            const numId = Number(m.id || 0);
+            if (numId > (state.agentLastMessageId || 0)) state.agentLastMessageId = numId;
+            continue;
+          }
+          appendAgentMessageRow(m.role, m.content, {
+            engine: m.engine,
+            createdAt: m.created_at,
+            meta: m.meta || null,
+            messageId: m.id,
+          });
+        }
+        updateChromeUi();
+        void loadAgentProjects();
+      } catch {
+        // 靜默忽略暫時性網路錯誤，待下次重連再同步
+      }
+    }
+
+    function ensureAgentWebSocketReady(projectId, timeoutMs = 4000) {
+      if (state.agentWs && state.agentWs.readyState === WebSocket.OPEN && state.activeAgentProjectId === projectId) {
+        return Promise.resolve(true);
+      }
+      connectAgentWebSocket(projectId, { isReconnect: true });
+      return new Promise((resolve) => {
+        const started = Date.now();
+        const timer = setInterval(() => {
+          if (state.agentWs && state.agentWs.readyState === WebSocket.OPEN) {
+            clearInterval(timer);
+            resolve(true);
+          } else if (Date.now() - started >= timeoutMs) {
+            clearInterval(timer);
+            resolve(false);
+          }
+        }, 80);
+      });
+    }
+
+    function connectAgentWebSocket(projectId, { isReconnect = false, retryCount = 0 } = {}) {
+      if (state.agentWsPingTimer) {
+        clearInterval(state.agentWsPingTimer);
+        state.agentWsPingTimer = null;
+      }
+      if (state.agentWsReconnectTimer) {
+        clearTimeout(state.agentWsReconnectTimer);
+        state.agentWsReconnectTimer = null;
+      }
+      if (state.agentWs) {
+        state.agentWs.onclose = null;
+        state.agentWs.close();
+        state.agentWs = null;
+      }
       const proto = location.protocol === "https:" ? "wss" : "ws";
-      const wsUrl = `${proto}://${location.host}/ws/agent/${encodeURIComponent(projectId)}`;
+      const wsMode = encodeURIComponent(state.agentDispatchMode || "direct");
+      const wsUrl = `${proto}://${location.host}/ws/agent/${encodeURIComponent(projectId)}?dispatch_mode=${wsMode}`;
       const ws = new WebSocket(wsUrl);
       state.agentWs = ws;
 
       ws.onopen = () => {
         if (state.agentWs !== ws) return;
         setWsStatus("ok", `Agent 項目 #${projectId}`);
+        // 每 25 秒送出 ping 保活，避免長任務執行期間被瀏覽器或 VPN/NAT 閒置斷線
+        state.agentWsPingTimer = setInterval(() => {
+          if (state.agentWs === ws && ws.readyState === WebSocket.OPEN) {
+            try {
+              ws.send(JSON.stringify({ type: "ping" }));
+            } catch {
+              // ignore
+            }
+          }
+        }, 25000);
+        if (isReconnect) {
+          void syncAgentProjectMessages(projectId);
+        }
       };
 
       ws.onclose = () => {
         if (state.agentWs !== ws) return;
-        state.agentIsStreaming = false;
-        updateChromeUi();
+        if (state.agentWsPingTimer) {
+          clearInterval(state.agentWsPingTimer);
+          state.agentWsPingTimer = null;
+        }
+        state.agentWs = null;
+        // 停留在同一 Agent 項目時自動退避重連，並在重連後補齊遺漏訊息（免手動 F5）
+        if (state.mode === "agent" && state.activeAgentProjectId === projectId) {
+          const delay = Math.min(5000, 1200 * Math.pow(1.5, Math.min(retryCount, 4)));
+          setWsStatus("warn", `連線中斷，自動重連中...`);
+          state.agentWsReconnectTimer = setTimeout(() => {
+            if (state.mode === "agent" && state.activeAgentProjectId === projectId) {
+              connectAgentWebSocket(projectId, { isReconnect: true, retryCount: retryCount + 1 });
+            }
+          }, delay);
+        } else {
+          state.agentIsStreaming = false;
+          updateChromeUi();
+        }
       };
 
       ws.onmessage = (event) => {
@@ -5109,6 +5723,10 @@
         try {
           msg = JSON.parse(event.data);
         } catch {
+          return;
+        }
+
+        if (msg.type === "pong") {
           return;
         }
 
@@ -5130,6 +5748,23 @@
 
         if (msg.type === "job_update") {
           upsertAgentJobBadge(msg);
+          if (state.activeAgentProject && msg.status) {
+            const dynMap = {
+              awaiting_approval: ["needs_attention", "待處理"],
+              blocked: ["needs_attention", "待處理"],
+              queued: ["running", "執行中"],
+              running: ["running", "執行中"],
+              failed: ["failed", "失敗"],
+              done: ["idle", "閒置"],
+              cancelled: ["idle", "閒置"],
+            };
+            const mapped = dynMap[msg.status];
+            if (mapped) {
+              state.activeAgentProject.dynamic_state = mapped[0];
+              state.activeAgentProject.dynamic_state_label_zh = mapped[1];
+              updateChromeUi();
+            }
+          }
           if (msg.status === "blocked" || msg.status === "awaiting_approval" || msg.status === "done" || msg.status === "failed") {
             void loadAgentProjects();
           }
@@ -5143,20 +5778,62 @@
         }
 
         if (msg.type === "done") {
-          if (state.agentActiveBubble) {
+          const nextStateLabel = msg.dynamic_state_label_zh || msg.status_label_zh || msg.project_status || "閒置";
+          const doneMeta = msg.meta && typeof msg.meta === "object" ? msg.meta : null;
+          const doneCreatedAt = msg.created_at || new Date().toISOString();
+          const doneEngine = msg.engine || (doneMeta && doneMeta.engine) || null;
+          if (msg.message_id != null) {
+            const numId = Number(msg.message_id);
+            if (Number.isFinite(numId) && numId > (state.agentLastMessageId || 0)) {
+              state.agentLastMessageId = numId;
+            }
+          }
+          if (state.agentActiveBubble && state.agentActiveRow) {
+            // 統一與歷史紀錄相同的白底 assistant 樣式，並補上摺疊終端紀錄條
+            state.agentActiveRow.className = "msg-row assistant";
+            if (msg.message_id != null) {
+              state.agentActiveRow.dataset.agentMessageId = String(msg.message_id);
+            }
             if (!state.agentActiveTextParts.length && msg.content) {
               renderBubbleContent(state.agentActiveBubble, msg.content, null);
             }
             if (state.agentActiveMetaEl) {
-              state.agentActiveMetaEl.textContent = `技術協調 · 狀態：${msg.status_label_zh || msg.project_status || "進行中"}`;
+              state.agentActiveMetaEl.textContent = `技術協調 · ${formatShortTime(doneCreatedAt)}`;
             }
+            if (
+              doneMeta &&
+              typeof doneMeta.raw_output === "string" &&
+              doneMeta.raw_output.trim() &&
+              !state.agentActiveRow.querySelector(".agent-terminal-details")
+            ) {
+              const rawDetails = buildCollapsedTerminalDetails({
+                jobId: doneMeta.job_id || null,
+                engine: doneEngine,
+                status: doneMeta.job_status || "done",
+                tailText: doneMeta.raw_output,
+                createdAt: doneCreatedAt,
+              });
+              state.agentActiveRow.appendChild(rawDetails);
+            }
+            scrollChatToBottom();
           } else if (msg.content) {
             // 背景子代理完成後主動推送的乾淨結構化成果總結
-            appendAgentMessageRow("orchestrator", msg.content);
+            appendAgentMessageRow("orchestrator", msg.content, {
+              engine: doneEngine,
+              createdAt: doneCreatedAt,
+              meta: doneMeta,
+              messageId: msg.message_id ?? null,
+            });
           }
-          if (state.activeAgentProject && msg.project_status) {
-            state.activeAgentProject.status = msg.project_status;
-            state.activeAgentProject.status_label_zh = msg.status_label_zh || msg.project_status;
+          if (state.activeAgentProject) {
+            if (msg.project_status) {
+              state.activeAgentProject.status = msg.project_status;
+              state.activeAgentProject.status_label_zh = msg.status_label_zh || msg.project_status;
+            }
+            if (msg.dynamic_state) {
+              state.activeAgentProject.dynamic_state = msg.dynamic_state;
+              state.activeAgentProject.dynamic_state_label_zh = msg.dynamic_state_label_zh || nextStateLabel;
+            }
           }
           state.agentIsStreaming = false;
           state.agentActiveRow = null;
@@ -5209,13 +5886,14 @@
         state.agentJobCards = {};
         state.agentApprovalCards = {};
 
-        el.agentWorkspaceBadge.textContent = detail.workspace_alive
-          ? `Workspace 活躍 (${detail.project.herdr_workspace_id || ""})`
-          : (detail.herdr_alive ? "Workspace 待重建" : "Herdr 離線降級");
+        el.agentWorkspaceBadge.textContent = detail.dual_engine_ready
+          ? "雙引擎就緒（Ops Bridge）"
+          : (detail.ops_bridge_alive ? "雙引擎待機" : "執行環境離線");
 
         updateChromeUi();
 
         const messages = msgsData.messages || [];
+        state.agentLastMessageId = 0;
         el.chatMessages.innerHTML = "";
         if (!messages.length) {
           renderEmptyState(
@@ -5228,6 +5906,7 @@
               engine: m.engine,
               createdAt: m.created_at,
               meta: m.meta || null,
+              messageId: m.id,
             });
           }
         }
@@ -5243,7 +5922,6 @@
               engine: job.engine,
               reason: job.risk_reason || payload.reason || "等待你的審批確認",
               snippet: payload.snippet || job.prompt_text || "",
-              workspace_id: detail.project.herdr_workspace_id,
               pane_id: job.pane_id,
               suggested_actions: payload.suggested_actions,
             });
@@ -5272,9 +5950,53 @@
         state.activeAgentProject = data.project;
         await loadAgentProjects();
         updateChromeUi();
-        showToast(nextStatus === "archived" ? `項目 #${projectId} 已封存並回收 Workspace。` : `項目 #${projectId} 狀態已更新。`);
+        showToast(nextStatus === "archived" ? `項目 #${projectId} 已封存。` : `項目 #${projectId} 狀態已更新。`);
       } catch (err) {
         showFeedback(`更新項目狀態失敗：${err.message}`);
+      }
+    }
+
+    async function deleteAgentProject(projectId, projectTitle) {
+      if (projectId == null) return;
+      const label = projectTitle || `項目 #${projectId}`;
+      const ok = window.confirm(`確定要永久刪除「${label}」（#${projectId}）？\n此動作將一併清除該項目的所有對話與派工紀錄且無法復原。`);
+      if (!ok) return;
+
+      try {
+        const res = await fetch(`/api/agent/projects/${encodeURIComponent(projectId)}`, {
+          method: "DELETE",
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+
+        const wasActive = state.activeAgentProjectId === projectId;
+        if (wasActive) {
+          if (state.agentWs) {
+            try { state.agentWs.close(1000, "project deleted"); } catch (_) {}
+            state.agentWs = null;
+          }
+          state.activeAgentProjectId = null;
+          state.activeAgentProject = null;
+          state.agentIsStreaming = false;
+        }
+
+        await loadAgentProjects();
+        if (wasActive && state.mode === "agent") {
+          if (state.agentProjects.length > 0) {
+            await openAgentProject(state.agentProjects[0].id);
+          } else {
+            updateChromeUi();
+            renderEmptyState(
+              "尚未選取 Agent 項目",
+              "點擊左上角選單的「＋ 新項目」建立獨立工作對話，或於日常聊天提出技術需求自動轉交。"
+            );
+          }
+        } else {
+          updateChromeUi();
+        }
+        showToast(`已刪除項目「${label}」。`);
+      } catch (err) {
+        showFeedback(`刪除項目失敗：${err.message}`);
       }
     }
 
@@ -5724,6 +6446,10 @@
 
         if (msg.type === "tts_fallback") {
           audioScheduler.markChunkFallback(msg);
+          if (msg.reason === "container_starting" && state.lastStartingToastTurnId !== msg.turn_id) {
+            state.lastStartingToastTurnId = msg.turn_id;
+            showToast("TTS 容器喚醒中，就緒後將自動恢復語音…");
+          }
           return;
         }
 
@@ -5819,15 +6545,21 @@
           return;
         }
         if (!state.agentWs || state.agentWs.readyState !== WebSocket.OPEN) {
-          showFeedback("Agent 項目 WebSocket 尚未連線，正在嘗試重連...");
-          connectAgentWebSocket(state.activeAgentProject.id);
-          return;
+          showToast("連線已休眠，正在自動重連...");
+          const ready = await ensureAgentWebSocketReady(state.activeAgentProject.id, 4000);
+          if (!ready) {
+            showFeedback("Agent 項目 WebSocket 重連逾時，請確認網路後再試。");
+            return;
+          }
         }
         appendAgentMessageRow("user", text);
         el.messageInput.value = "";
         el.messageInput.style.height = "auto";
 
-        const created = appendAgentMessageRow("orchestrator", "技術協調中...");
+        const preferredEngine = el.agentEngineSelect.value || null;
+        const dispatchMode = state.agentDispatchMode || "direct";
+        const pendingText = dispatchMode === "direct" ? "雙引擎直通執行中..." : "技術協調中...";
+        const created = appendAgentMessageRow("orchestrator", pendingText);
         state.agentIsStreaming = true;
         state.agentActiveRow = created.row;
         state.agentActiveBubble = created.bubble;
@@ -5835,11 +6567,11 @@
         state.agentActiveTextParts = [];
         updateChromeUi();
 
-        const preferredEngine = el.agentEngineSelect.value || null;
         state.agentWs.send(JSON.stringify({
           type: "message",
           content: text,
           preferred_engine: preferredEngine,
+          dispatch_mode: dispatchMode,
         }));
         return;
       }
@@ -6190,11 +6922,36 @@
         state.agentWs.send(JSON.stringify({ type: "cancel" }));
       }
     });
-    el.agentCompleteProjectBtn.addEventListener("click", () => updateActiveAgentProjectStatus("completed"));
-    el.agentArchiveProjectBtn.addEventListener("click", () => updateActiveAgentProjectStatus("archived"));
+    state.agentDispatchMode = localStorage.getItem("nyx_agent_dispatch_mode") === "orchestrated" ? "orchestrated" : "direct";
+    function renderAgentDispatchModeBtn() {
+      if (!el.agentDispatchModeBtn) return;
+      const isDirect = state.agentDispatchMode !== "orchestrated";
+      el.agentDispatchModeBtn.textContent = isDirect ? "直通模式" : "協調模式";
+      el.agentDispatchModeBtn.classList.toggle("active", !isDirect);
+    }
+    renderAgentDispatchModeBtn();
+    if (el.agentDispatchModeBtn) {
+      el.agentDispatchModeBtn.addEventListener("click", () => {
+        state.agentDispatchMode = state.agentDispatchMode === "direct" ? "orchestrated" : "direct";
+        localStorage.setItem("nyx_agent_dispatch_mode", state.agentDispatchMode);
+        renderAgentDispatchModeBtn();
+        showToast(state.agentDispatchMode === "direct" ? "已切換為「直通模式」（預設）" : "已切換為「協調模式」");
+      });
+    }
+    el.agentArchiveProjectBtn.addEventListener("click", () => {
+      const active = state.agentProjects.find((p) => p.id === state.activeAgentProjectId);
+      const isArchived = active && (active.lifecycle === "archived" || active.status === "archived");
+      updateActiveAgentProjectStatus(isArchived ? "open" : "archived");
+    });
+    if (el.agentDeleteProjectBtn) {
+      el.agentDeleteProjectBtn.addEventListener("click", () => {
+        if (!state.activeAgentProject) return;
+        void deleteAgentProject(state.activeAgentProject.id, state.activeAgentProject.title);
+      });
+    }
     el.refreshAgentStatusBtn.addEventListener("click", async () => {
       await refreshAgentStatus();
-      showFeedback("已重新檢測 AgentHost 與 Herdr Bridge 狀態。");
+      showFeedback("已重新檢測 AgentHost 與 Host Ops Bridge 狀態。");
     });
     el.refreshAgentNotesBtn.addEventListener("click", () => refreshAgentNotes());
     el.addAgentNoteForm.addEventListener("submit", async (e) => {
@@ -6423,11 +7180,20 @@
       }
     });
     document.addEventListener("visibilitychange", () => {
-      if (document.visibilityState === "visible" && state.currentCharId) {
-        const stale = state.wsLastPongAt && Date.now() - state.wsLastPongAt > 35000;
-        if (!state.ws || state.ws.readyState !== WebSocket.OPEN || stale) {
-          state.wsReconnectAttempts = 0;
-          connectWebSocket(state.currentCharId);
+      if (document.visibilityState === "visible") {
+        if (state.currentCharId) {
+          const stale = state.wsLastPongAt && Date.now() - state.wsLastPongAt > 35000;
+          if (!state.ws || state.ws.readyState !== WebSocket.OPEN || stale) {
+            state.wsReconnectAttempts = 0;
+            connectWebSocket(state.currentCharId);
+          }
+        }
+        if (state.mode === "agent" && state.activeAgentProjectId) {
+          if (!state.agentWs || state.agentWs.readyState !== WebSocket.OPEN) {
+            connectAgentWebSocket(state.activeAgentProjectId, { isReconnect: true });
+          } else {
+            void syncAgentProjectMessages(state.activeAgentProjectId);
+          }
         }
       }
     });
@@ -6435,6 +7201,13 @@
       if (state.currentCharId && (!state.ws || state.ws.readyState !== WebSocket.OPEN)) {
         state.wsReconnectAttempts = 0;
         connectWebSocket(state.currentCharId);
+      }
+      if (state.mode === "agent" && state.activeAgentProjectId) {
+        if (!state.agentWs || state.agentWs.readyState !== WebSocket.OPEN) {
+          connectAgentWebSocket(state.activeAgentProjectId, { isReconnect: true });
+        } else {
+          void syncAgentProjectMessages(state.activeAgentProjectId);
+        }
       }
     });
 
@@ -6520,30 +7293,37 @@
       post_turn: "記憶萃取",
       rolling_summary: "滾動摘要",
       trend_radar: "迷因雷達",
+      trend_extract: "雷達整理",
       web_search: "上網搜尋",
+      web_search_synthesize: "搜尋整理",
+      web_search_grounding: "Gemini 備援搜尋",
+      web_search_url_context: "Gemini 網頁備援",
+      exa_search: "Exa 日常搜尋",
+      exa_contents: "Exa 網頁備援",
+      exa_trend: "Exa 雷達採集",
       agent_orchestrator: "Agent 協調",
       translation: "翻譯槽位",
     };
     const SLOT_LABELS_ZH = {
       main_chat: "主對話 (main_chat)",
       background: "背景任務 (background)",
-      web_search: "上網搜尋 (web_search)",
+      web_search: "搜尋整理 (web_search)",
       agent: "Agent 協調 (agent)",
       translation: "字幕與翻譯 (translation)",
     };
     const SLOT_DESCS_ZH = {
       main_chat: "日常角色主對話、多模態看圖與即時語音分句",
       background: "滾動摘要、核心記憶萃取、DreamCycle 日記、熱度榜歸併",
-      web_search: "Google Search Grounding 即時上網搜尋（僅支援 Gemini 原生搜尋）",
-      agent: "AgentHost 技術協調層（Codex / Pi 派工與進度整理）",
+      web_search: "搜尋結果整理模型（Exa 為主力；Gemini Grounding 獨立自動備援）",
+      agent: "AgentHost 技術協調層（Pi / AGY 雙引擎調度與進度整理）",
       translation: "YouTube 字幕批次翻譯與結構化滾動摘要",
     };
     const SLOT_THINKING_OPTIONS = [
-      { value: "off", label: "關閉 (off)" },
       { value: "low", label: "低 (low)" },
+      { value: "off", label: "關閉 (off)" },
       { value: "medium", label: "中 (medium)" },
       { value: "high", label: "高 (high)" },
-      { value: "default", label: "模型預設 (default)" },
+      { value: "default", label: "跟隨設定檔 (default)" },
     ];
     const llmOpsState = {
       usageRange: "today",
@@ -6553,6 +7333,42 @@
       pricingCatalog: [],
       editingProfileId: null,
     };
+
+    function modelDisallowsOffThinking(providerType, modelId) {
+      if (providerType !== "gemini") return false;
+      let m = String(modelId || "").trim().toLowerCase();
+      if (m.startsWith("models/")) m = m.slice(7);
+      if (!(m.startsWith("gemini-3") || m.startsWith("gemini-4"))) return false;
+      return !m.includes("flash-lite");
+    }
+
+    function applyOffThinkingGuardToSelect(selectEl, disallowsOff) {
+      if (!selectEl) return;
+      const offOpt = selectEl.querySelector('option[value="off"]');
+      if (offOpt) {
+        offOpt.disabled = Boolean(disallowsOff);
+        offOpt.textContent = disallowsOff ? "關閉 (off · 此模型不支援)" : "關閉 (off)";
+      }
+      if (disallowsOff && selectEl.value === "off") {
+        selectEl.value = "low";
+      }
+    }
+
+    function syncProfileThinkingGuard() {
+      const prov = document.getElementById("profProviderType")?.value || "gemini";
+      const mid = document.getElementById("profModelId")?.value || "";
+      const tlSel = document.getElementById("profThinkingLevel");
+      applyOffThinkingGuardToSelect(tlSel, modelDisallowsOffThinking(prov, mid));
+    }
+
+    function syncRoutingSlotThinkingGuard(slot) {
+      const priSel = document.querySelector(`[data-route-slot="${slot}"][data-route-role="primary"]`);
+      const tlSel = document.querySelector(`[data-route-slot="${slot}"][data-route-role="thinking"]`);
+      if (!priSel || !tlSel) return;
+      const prof = llmOpsState.profiles.find((p) => p.id === priSel.value);
+      const disallows = prof ? modelDisallowsOffThinking(prof.provider_type, prof.model_id) : false;
+      applyOffThinkingGuardToSelect(tlSel, disallows);
+    }
 
     function roundPrice4(val) {
       return Math.round(Number(val || 0) * 10000) / 10000;
@@ -6675,6 +7491,40 @@
         document.getElementById("kpiEstCostUsd").textContent = `$${costUsd.toFixed(4)}`;
         document.getElementById("kpiEstCostTwd").textContent = `約 NT$ ${costTwd.toFixed(2)}`;
         document.getElementById("kpiErrorCalls").textContent = String(Number(sumData.error_calls || 0));
+
+        const exa = sumData.exa_budget;
+        const exaBadge = document.getElementById("exaBudgetBadge");
+        if (exa && exaBadge) {
+          const spent = Number(exa.monthly_spend_usd || 0);
+          const limit = Number(exa.monthly_limit_usd || 9.0);
+          const trendSpent = Number(exa.trend_spend_usd || 0);
+          const trendLimit = Number(exa.trend_limit_usd || 2.5);
+          const chatSpent = Number(exa.chat_spend_usd || 0);
+          const contentsSpent = Number(exa.contents_spend_usd || 0);
+          const calls = Number(exa.total_calls || 0);
+          const pct = limit > 0 ? Math.min(100, (spent / limit) * 100) : 0;
+
+          if (!exa.key_configured) {
+            exaBadge.textContent = "未設定 EXA_API_KEY（走 Gemini 備援）";
+          } else if (exa.circuit_open_402) {
+            exaBadge.textContent = "已觸發 402 熔斷（切換 Gemini 備援）";
+          } else if (!exa.exa_active) {
+            exaBadge.textContent = "已達月軟上限（切換 Gemini 備援）";
+          } else if (!exa.trend_exa_active) {
+            exaBadge.textContent = "日常啟用 · 雷達子額度已滿";
+          } else {
+            exaBadge.textContent = `Exa 主力啟用中 (${exa.search_type || "auto"})`;
+          }
+          document.getElementById("exaTotalSpendText").textContent =
+            `本月真實扣款（UTC ${exa.utc_month || "--"}）：$${spent.toFixed(4)} / $${limit.toFixed(2)}（剩餘 $${Number(exa.remaining_usd || 0).toFixed(4)}）`;
+          document.getElementById("exaResetUtcText").textContent =
+            `UTC 重置：${exa.resets_at_utc || "--"}`;
+          document.getElementById("exaTotalProgressBar").style.width = `${pct.toFixed(1)}%`;
+          document.getElementById("exaTrendSpendText").textContent =
+            `迷因雷達子額度：$${trendSpent.toFixed(4)} / $${trendLimit.toFixed(2)}`;
+          document.getElementById("exaBreakdownText").textContent =
+            `日常搜尋 $${chatSpent.toFixed(4)} · 網頁備援 $${contentsSpent.toFixed(4)} · ${calls} 次`;
+        }
 
         const barsHost = document.getElementById("usageFeatureBars");
         barsHost.textContent = "";
@@ -6805,11 +7655,11 @@
         const fbSel = document.querySelector(`[data-route-slot="${slot}"][data-route-role="fallback"]`);
         const cur = llmOpsState.routing[slot] || {};
         const curPri = cur.profile_id || "";
-        const curTl = cur.thinking_level || "off";
+        const curTl = cur.thinking_level || "low";
         const curFb = cur.fallback_profile_id || "";
         if (
           sel.value !== curPri ||
-          (tlSel ? tlSel.value : "off") !== curTl ||
+          (tlSel ? tlSel.value : "low") !== curTl ||
           (fbSel ? fbSel.value : "") !== curFb
         ) {
           dirty = true;
@@ -6858,6 +7708,7 @@
 
     function resetProfileForm() {
       document.getElementById("llmProfileForm").reset();
+      document.getElementById("profThinkingLevel").value = "low";
       document.getElementById("profServiceTier").value = "standard";
       document.getElementById("profInputPrice").value = "0";
       document.getElementById("profCachedPrice").value = "0";
@@ -6867,6 +7718,7 @@
       if (hintEl) hintEl.textContent = "選取或輸入已知模型 ID 將自動帶入官方參考單價（可手動微調）。";
       setProfileFormMode(null);
       syncProviderFormControls();
+      syncProfileThinkingGuard();
     }
 
     function renderLlmRoutingPanel() {
@@ -6914,10 +7766,8 @@
         noneOpt.textContent = "（無回退模型）";
         fbSelect.appendChild(noneOpt);
 
-        // web_search 槽位防呆：僅列出 Gemini 原生設定檔
-        const eligibleProfiles = slot === "web_search"
-          ? llmOpsState.profiles.filter((p) => p.provider_type === "gemini")
-          : llmOpsState.profiles;
+        // web_search 槽位已解耦為搜尋結果整理層，允許自由綁定任意供應商模型
+        const eligibleProfiles = llmOpsState.profiles;
 
         for (const p of eligibleProfiles) {
           const tierTag = p.service_tier === "flex" ? " · Flex" : "";
@@ -6932,10 +7782,13 @@
           fbSelect.appendChild(o2);
         }
         if (current.profile_id) priSelect.value = current.profile_id;
-        tlSelect.value = current.thinking_level || "off";
+        tlSelect.value = current.thinking_level || "low";
         if (current.fallback_profile_id) fbSelect.value = current.fallback_profile_id;
 
-        priSelect.addEventListener("change", syncRoutingDirtyState);
+        priSelect.addEventListener("change", () => {
+          syncRoutingSlotThinkingGuard(slot);
+          syncRoutingDirtyState();
+        });
         tlSelect.addEventListener("change", syncRoutingDirtyState);
         fbSelect.addEventListener("change", syncRoutingDirtyState);
 
@@ -6944,6 +7797,7 @@
         row.appendChild(tlSelect);
         row.appendChild(fbSelect);
         host.appendChild(row);
+        syncRoutingSlotThinkingGuard(slot);
       }
       syncRoutingDirtyState();
     }
@@ -7009,7 +7863,9 @@
           document.getElementById("profModelId").value = p.model_id;
           document.getElementById("profBaseUrl").value = p.base_url || "";
           document.getElementById("profApiKeyRef").value = p.api_key_ref;
+          document.getElementById("profThinkingLevel").value = p.thinking_level || "low";
           document.getElementById("profServiceTier").value = p.service_tier || "standard";
+          syncProfileThinkingGuard();
           document.getElementById("profInputPrice").value = String(p.input_price_per_1m || 0);
           document.getElementById("profCachedPrice").value = String(p.cached_price_per_1m || 0);
           document.getElementById("profOutputPrice").value = String(p.output_price_per_1m || 0);
@@ -7041,11 +7897,12 @@
         const desc = document.createElement("div");
         desc.className = "setting-desc";
         const tierLabel = p.service_tier === "flex" ? "Flex 半價" : "Standard";
+        const tlLabel = p.thinking_level || "low";
         const inP = Number(p.input_price_per_1m || 0);
         const caP = Number(p.cached_price_per_1m || 0);
         const outP = Number(p.output_price_per_1m || 0);
         const thP = Number(p.thinking_price_per_1m || 0);
-        desc.textContent = `${p.provider_type} · ${p.model_id} · 層級：${tierLabel} · 金鑰 ${p.api_key_ref} (${p.api_key_masked || "未設定"}) · 單價 Input $${inP} / Cached $${caP} / Output $${outP} / Thinking $${thP} per 1M`;
+        desc.textContent = `${p.provider_type} · ${p.model_id} · 思考：${tlLabel} · 層級：${tierLabel} · 金鑰 ${p.api_key_ref} (${p.api_key_masked || "未設定"}) · 單價 Input $${inP} / Cached $${caP} / Output $${outP} / Thinking $${thP} per 1M`;
 
         li.appendChild(meta);
         li.appendChild(desc);
@@ -7164,7 +8021,10 @@
     });
     document.getElementById("resetProfileFormBtn").addEventListener("click", resetProfileForm);
     document.getElementById("cancelProfileEditBtn").addEventListener("click", resetProfileForm);
-    document.getElementById("profProviderType").addEventListener("change", syncProviderFormControls);
+    document.getElementById("profProviderType").addEventListener("change", () => {
+      syncProviderFormControls();
+      syncProfileThinkingGuard();
+    });
     document.querySelectorAll(".baseurl-preset-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
         const input = document.getElementById("profBaseUrl");
@@ -7179,13 +8039,16 @@
         document.getElementById("profModelId").value = val;
         const tier = document.getElementById("profServiceTier").value || "standard";
         applyOfficialPricingToForm(val, tier, { force: true });
+        syncProfileThinkingGuard();
       }
     });
     document.getElementById("profModelId").addEventListener("change", (e) => {
       const val = e.target.value.trim();
       const tier = document.getElementById("profServiceTier").value || "standard";
       applyOfficialPricingToForm(val, tier, { force: !llmOpsState.editingProfileId });
+      syncProfileThinkingGuard();
     });
+    document.getElementById("profModelId").addEventListener("input", syncProfileThinkingGuard);
     document.getElementById("profServiceTier").addEventListener("change", (e) => {
       const tier = e.target.value || "standard";
       const modelId = document.getElementById("profModelId").value.trim();
@@ -7281,6 +8144,7 @@
         model_id: document.getElementById("profModelId").value.trim(),
         base_url: providerType === "gemini" ? null : (document.getElementById("profBaseUrl").value.trim() || null),
         api_key_ref: document.getElementById("profApiKeyRef").value,
+        thinking_level: document.getElementById("profThinkingLevel").value || "low",
         service_tier: document.getElementById("profServiceTier").value || "standard",
         input_price_per_1m: Number(document.getElementById("profInputPrice").value || 0),
         cached_price_per_1m: Number(document.getElementById("profCachedPrice").value || 0),
@@ -7323,7 +8187,7 @@
       if (!trendBtn || !standbyBtn) return;
 
       trendBtn.textContent = runtimeSettingsState.trend_radar_enabled ? "已開啟" : "已關閉（省 API）";
-      standbyBtn.textContent = runtimeSettingsState.standby_mode_enabled ? "❄️ 掛機凍結中" : "已關閉（正常）";
+      standbyBtn.textContent = runtimeSettingsState.standby_mode_enabled ? "掛機凍結中" : "已關閉（正常）";
 
       if (banner && bannerText) {
         if (runtimeSettingsState.standby_mode_enabled) {
@@ -7339,6 +8203,30 @@
           banner.classList.add("hidden");
         }
       }
+
+      const agySelect = document.getElementById("agyModelSelect");
+      const agyCustomWrap = document.getElementById("agyModelCustomWrap");
+      const agyCustomInput = document.getElementById("agyModelCustomInput");
+      const agyEffortSelect = document.getElementById("agyEffortSelect");
+      const agyHint = document.getElementById("agySettingsStatusHint");
+      if (agySelect && agyEffortSelect) {
+        const curModel = String(runtimeSettingsState.agy_model || "").trim();
+        const curEffort = String(runtimeSettingsState.agy_effort || "").trim();
+        const hasOption = Array.from(agySelect.options).some((opt) => opt.value === curModel && opt.value !== "__custom__");
+        if (!curModel || hasOption) {
+          agySelect.value = curModel;
+          if (agyCustomWrap) agyCustomWrap.classList.add("hidden");
+          if (agyCustomInput) agyCustomInput.value = "";
+        } else {
+          agySelect.value = "__custom__";
+          if (agyCustomWrap) agyCustomWrap.classList.remove("hidden");
+          if (agyCustomInput) agyCustomInput.value = curModel;
+        }
+        agyEffortSelect.value = curEffort;
+        if (agyHint) {
+          agyHint.textContent = `目前生效：模型 = ${curModel || "（跟隨預設）"} ｜ 思考強度 = ${curEffort || "（不指定）"}`;
+        }
+      }
     }
 
     async function refreshRuntimeSettings() {
@@ -7350,6 +8238,8 @@
         runtimeSettingsState.trend_radar_enabled = Boolean(s.trend_radar_enabled);
         runtimeSettingsState.standby_mode_enabled = Boolean(s.standby_mode_enabled);
         runtimeSettingsState.standby_started_at = s.standby_started_at || null;
+        runtimeSettingsState.agy_model = String(s.agy_model || "");
+        runtimeSettingsState.agy_effort = String(s.agy_effort || "");
         renderRuntimeSettingsUi();
       } catch (err) {
         showFeedback(`讀取執行期開關失敗：${err.message}`);
@@ -7364,13 +8254,15 @@
       });
       const data = await res.json();
       if (!res.ok) {
-        showFeedback(`更新開關失敗：${formatApiError(data, res.status)}`);
+        showFeedback(`更新設定失敗：${formatApiError(data, res.status)}`);
         return;
       }
       const s = data.settings || {};
       runtimeSettingsState.trend_radar_enabled = Boolean(s.trend_radar_enabled);
       runtimeSettingsState.standby_mode_enabled = Boolean(s.standby_mode_enabled);
       runtimeSettingsState.standby_started_at = s.standby_started_at || null;
+      runtimeSettingsState.agy_model = String(s.agy_model || "");
+      runtimeSettingsState.agy_effort = String(s.agy_effort || "");
       renderRuntimeSettingsUi();
       if (patch.standby_mode_enabled === false && Number(s.compensated_memories || 0) > 0) {
         showFeedback(`已解除長期掛機模式，並自動將 ${s.compensated_memories} 條活躍核心記憶往後平移時間補償！`);
@@ -7380,6 +8272,8 @@
         showFeedback("已關閉外部迷因熱度榜：排程、手動更新、迷因庫衰減與詞典查詢皆已停用。");
       } else if (patch.trend_radar_enabled === true) {
         showFeedback("已開啟外部迷因熱度榜。");
+      } else if ("agy_model" in patch || "agy_effort" in patch) {
+        showFeedback(`已套用 AGY CLI 設定：模型=${runtimeSettingsState.agy_model || "預設"}、思考強度=${runtimeSettingsState.agy_effort || "不指定"}。`);
       }
     }
 
@@ -7389,6 +8283,28 @@
     document.getElementById("toggleStandbyModeBtn").addEventListener("click", () => {
       void patchRuntimeSettings({ standby_mode_enabled: !runtimeSettingsState.standby_mode_enabled });
     });
+    const agyModelSelectEl = document.getElementById("agyModelSelect");
+    if (agyModelSelectEl) {
+      agyModelSelectEl.addEventListener("change", () => {
+        const wrap = document.getElementById("agyModelCustomWrap");
+        if (wrap) {
+          wrap.classList.toggle("hidden", agyModelSelectEl.value !== "__custom__");
+        }
+      });
+    }
+    const saveAgySettingsBtnEl = document.getElementById("saveAgySettingsBtn");
+    if (saveAgySettingsBtnEl) {
+      saveAgySettingsBtnEl.addEventListener("click", () => {
+        const sel = document.getElementById("agyModelSelect");
+        const customInput = document.getElementById("agyModelCustomInput");
+        const effSel = document.getElementById("agyEffortSelect");
+        const chosenModel = sel && sel.value === "__custom__"
+          ? String(customInput ? customInput.value : "").trim()
+          : String(sel ? sel.value : "").trim();
+        const chosenEffort = String(effSel ? effSel.value : "").trim();
+        void patchRuntimeSettings({ agy_model: chosenModel, agy_effort: chosenEffort });
+      });
+    }
 
     // =========================================================================
     // Live2D 模型與動作熱切換設定面板（純 DOM 防 XSS 渲染）
@@ -7887,6 +8803,911 @@
         showFeedback(`載入角色清單失敗：${err.message}`);
       }
     }
+
+    // --- 設定列窄螢幕摺疊與「語音合成側車」分頁邏輯 ---
+    (function initSettingsSidebarAndTtsSidecar() {
+      const toggleBtn = document.getElementById("settingsTabsToggleBtn");
+      const tabsBar = document.getElementById("settingsTabsBar");
+      const toggleArrow = document.getElementById("settingsTabsToggleArrow");
+      if (toggleBtn && tabsBar) {
+        toggleBtn.addEventListener("click", () => {
+          const isCollapsed = tabsBar.classList.toggle("collapsed");
+          toggleBtn.setAttribute("aria-expanded", String(!isCollapsed));
+          if (toggleArrow) toggleArrow.textContent = isCollapsed ? "▾" : "▴";
+        });
+      }
+
+      const saveBtn = document.getElementById("ttsSidecarSaveBtn");
+      if (saveBtn) {
+        saveBtn.addEventListener("click", async () => {
+          const payload = {
+            tts_provider: document.getElementById("ttsProviderSelect")?.value || "disabled",
+            tts_fallback_provider: document.getElementById("ttsFallbackSelect")?.value || "disabled",
+            tts_base_url: (document.getElementById("ttsBaseUrlInput")?.value || "").trim(),
+          };
+          payload.tts_enabled = payload.tts_provider !== "disabled" || payload.tts_fallback_provider !== "disabled";
+          try {
+            saveBtn.disabled = true;
+            const res = await fetch("/api/tts/config", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify(payload),
+            });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+            showFeedback(`已切換 TTS：主=${data.tts_provider}，備援=${data.tts_fallback_provider}`);
+            await refreshTtsSidecarPanel(true);
+            if (typeof refreshTtsStatus === "function") void refreshTtsStatus({ force: true });
+          } catch (err) {
+            showFeedback(`更新 TTS 設定失敗：${err.message}`);
+          } finally {
+            saveBtn.disabled = false;
+          }
+        });
+      }
+
+      const uploadBtn = document.getElementById("bibiboboUploadBtn");
+      if (uploadBtn) {
+        uploadBtn.addEventListener("click", async () => {
+          const target = document.getElementById("bibiboboTargetSelect")?.value || "_default";
+          const fileInput = document.getElementById("bibiboboFileInput");
+          const file = fileInput?.files?.[0];
+          if (!file) {
+            showFeedback("請先選擇一個 bibibobo 聲線 .json 檔案");
+            return;
+          }
+          try {
+            uploadBtn.disabled = true;
+            const text = await file.text();
+            const parsed = JSON.parse(text);
+            const res = await fetch(`/api/tts/bibibobo/voices/${encodeURIComponent(target)}`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ voice_config: parsed }),
+            });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+            fileInput.value = "";
+            showFeedback(`已成功將 ${file.name} 綁定至 ${target}`);
+            renderBibiboboVoiceList(data.summary);
+          } catch (err) {
+            showFeedback(`上傳綁定失敗：${err.message}`);
+          } finally {
+            uploadBtn.disabled = false;
+          }
+        });
+      }
+    })();
+
+    let _bibiboboPreviewAudio = null;
+    async function previewBibiboboVoice(characterId, emotion = "NEUTRAL") {
+      try {
+        if (_bibiboboPreviewAudio) {
+          _bibiboboPreviewAudio.pause();
+          _bibiboboPreviewAudio = null;
+        }
+        const res = await fetch("/api/tts/bibibobo/preview", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            character_id: characterId,
+            emotion,
+            text: characterId === "kuro"
+              ? "系統狀態剛掃過一輪，目前一切正常，別太緊張。"
+              : "你好，這是 bibibobo 低消耗語音備援測試。",
+          }),
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const blob = await res.blob();
+        const url = URL.createObjectURL(blob);
+        const audio = new Audio(url);
+        _bibiboboPreviewAudio = audio;
+        audio.onended = () => URL.revokeObjectURL(url);
+        await audio.play();
+      } catch (err) {
+        showFeedback(`試聽失敗：${err.message}`);
+      }
+    }
+
+    function renderBibiboboVoiceList(summary) {
+      const listEl = document.getElementById("bibiboboVoiceList");
+      const targetSel = document.getElementById("bibiboboTargetSelect");
+      if (!listEl || !summary) return;
+
+      if (targetSel) {
+        const prev = targetSel.value;
+        targetSel.innerHTML = "";
+        const defOpt = document.createElement("option");
+        defOpt.value = "_default";
+        defOpt.textContent = "預設通用聲線 (_default)";
+        targetSel.appendChild(defOpt);
+        Object.keys(summary.bindings || {}).forEach((cid) => {
+          const opt = document.createElement("option");
+          opt.value = cid;
+          opt.textContent = `角色：${cid}`;
+          targetSel.appendChild(opt);
+        });
+        if (prev) targetSel.value = prev;
+      }
+
+      listEl.innerHTML = "";
+      const rows = [
+        {
+          id: "_default",
+          title: "預設通用聲線 (_default)",
+          badge: "未綁定角色預設",
+          emotions: summary.default?.emotions || [],
+          canUnbind: false,
+        },
+        ...Object.values(summary.bindings || {}).map((item) => ({
+          id: item.character_id,
+          title: `${item.name || item.character_id} (${item.character_id})`,
+          badge: item.bound ? "已專屬綁定" : "套用 _default",
+          emotions: item.emotions || [],
+          canUnbind: Boolean(item.bound),
+        })),
+      ];
+
+      rows.forEach((row) => {
+        const itemEl = document.createElement("div");
+        itemEl.className = "setting-row";
+        itemEl.style.padding = "10px 12px";
+        itemEl.style.borderRadius = "12px";
+        itemEl.style.background = "var(--bg-elevated)";
+        itemEl.style.border = "1px solid var(--border)";
+
+        const info = document.createElement("div");
+        const title = document.createElement("div");
+        title.className = "setting-title";
+        title.textContent = `${row.title} · [${row.badge}]`;
+        const desc = document.createElement("div");
+        desc.className = "setting-desc";
+        desc.textContent = `支援情緒：${row.emotions.join(", ") || "NEUTRAL"}`;
+        info.appendChild(title);
+        info.appendChild(desc);
+
+        const actions = document.createElement("div");
+        actions.style.display = "inline-flex";
+        actions.style.gap = "6px";
+
+        const playBtn = document.createElement("button");
+        playBtn.type = "button";
+        playBtn.className = "glass glass-pill-btn";
+        playBtn.textContent = "▶ 試聽";
+        playBtn.onclick = () => void previewBibiboboVoice(row.id, "NEUTRAL");
+        actions.appendChild(playBtn);
+
+        if (row.canUnbind) {
+          const delBtn = document.createElement("button");
+          delBtn.type = "button";
+          delBtn.className = "glass glass-pill-btn";
+          delBtn.textContent = "解除綁定";
+          delBtn.onclick = async () => {
+            try {
+              const res = await fetch(`/api/tts/bibibobo/voices/${encodeURIComponent(row.id)}`, { method: "DELETE" });
+              const data = await res.json();
+              if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+              showFeedback(`已解除 ${row.id} 的專屬綁定，將退回 _default`);
+              renderBibiboboVoiceList(data.summary);
+            } catch (err) {
+              showFeedback(`解除綁定失敗：${err.message}`);
+            }
+          };
+          actions.appendChild(delBtn);
+        }
+
+        itemEl.appendChild(info);
+        itemEl.appendChild(actions);
+        listEl.appendChild(itemEl);
+      });
+    }
+
+    let _ttsPowerPollTimer = null;
+    function renderTtsPowerState(statusData) {
+      const badge = document.getElementById("ttsPowerStateBadge");
+      const detail = document.getElementById("ttsPowerDetail");
+      const toggleBtn = document.getElementById("ttsPowerToggleBtn");
+      const restartBtn = document.getElementById("ttsPowerRestartBtn");
+      if (!badge || !toggleBtn || !restartBtn) return;
+
+      const managed = Boolean(statusData?.lifecycle_managed);
+      const cState = statusData?.container_state || "unmanaged";
+      const labelMap = {
+        running: "運作中",
+        starting: "喚醒中...",
+        stopping: "休眠中...",
+        stopped: "已休眠",
+        error: "異常",
+        unmanaged: "未納管",
+      };
+      badge.textContent = labelMap[cState] || cState;
+
+      if (!managed) {
+        toggleBtn.disabled = true;
+        restartBtn.disabled = true;
+        toggleBtn.textContent = "未納管";
+        if (detail) detail.textContent = "未啟用 TTS_LIFECYCLE_MODE=ops_bridge 或尚未設定 OPS_BRIDGE_URL";
+        if (_ttsPowerPollTimer) { clearTimeout(_ttsPowerPollTimer); _ttsPowerPollTimer = null; }
+        return;
+      }
+
+      const transitioning = cState === "starting" || cState === "stopping";
+      toggleBtn.disabled = transitioning;
+      restartBtn.disabled = transitioning;
+      toggleBtn.dataset.nextAction = cState === "running" ? "stop" : "start";
+      toggleBtn.textContent = transitioning
+        ? (cState === "starting" ? "喚醒中..." : "休眠中...")
+        : (cState === "running" ? "休眠停止" : "喚醒啟動");
+
+      if (detail) {
+        const sleepHint = statusData.auto_sleep_sec > 0 ? `閒置 ${Math.round(statusData.auto_sleep_sec / 60)} 分鐘自動休眠` : "已關閉自動休眠";
+        detail.textContent = statusData.startup_error
+          ? `錯誤：${statusData.startup_error}`
+          : `${sleepHint}${statusData.last_active_at ? `｜最後活躍：${new Date(statusData.last_active_at).toLocaleTimeString()}` : ""}`;
+      }
+
+      if (transitioning) {
+        if (!_ttsPowerPollTimer) {
+          _ttsPowerPollTimer = setTimeout(async () => {
+            _ttsPowerPollTimer = null;
+            try {
+              const r = await fetch("/api/tts/status?force=false");
+              if (r.ok) renderTtsPowerState(await r.json());
+            } catch {}
+          }, 1500);
+        }
+      } else if (_ttsPowerPollTimer) {
+        clearTimeout(_ttsPowerPollTimer);
+        _ttsPowerPollTimer = null;
+      }
+    }
+
+    async function sendTtsPowerAction(action) {
+      const toggleBtn = document.getElementById("ttsPowerToggleBtn");
+      const restartBtn = document.getElementById("ttsPowerRestartBtn");
+      if (toggleBtn) toggleBtn.disabled = true;
+      if (restartBtn) restartBtn.disabled = true;
+      try {
+        const res = await fetch("/api/tts/power?wait=false", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data?.error?.message || data?.detail || `HTTP ${res.status}`);
+        }
+        showFeedback(`已送出 TTS 容器指令：${action}`);
+        renderTtsPowerState(data.tts || { lifecycle_managed: true, container_state: data.container_state });
+      } catch (err) {
+        showFeedback(`TTS 容器控制失敗：${err.message}`);
+        void refreshTtsSidecarPanel(false);
+      }
+    }
+
+    (function bindTtsPowerButtons() {
+      const toggleBtn = document.getElementById("ttsPowerToggleBtn");
+      const restartBtn = document.getElementById("ttsPowerRestartBtn");
+      if (toggleBtn) {
+        toggleBtn.addEventListener("click", () => {
+          const act = toggleBtn.dataset.nextAction || "start";
+          void sendTtsPowerAction(act);
+        });
+      }
+      if (restartBtn) {
+        restartBtn.addEventListener("click", () => void sendTtsPowerAction("restart"));
+      }
+    })();
+
+    async function refreshTtsSidecarPanel(force = false) {
+      const badge = document.getElementById("ttsSidecarBadge");
+      const detail = document.getElementById("ttsSidecarDetail");
+      try {
+        const [cfgRes, voiceRes, statusRes] = await Promise.all([
+          fetch(`/api/tts/config?force=${force ? "true" : "false"}`),
+          fetch("/api/tts/bibibobo/voices"),
+          fetch(`/api/tts/status?force=${force ? "true" : "false"}`),
+        ]);
+        const cfg = await cfgRes.json();
+        const voices = await voiceRes.json();
+        const statusData = await statusRes.json();
+
+        const provSel = document.getElementById("ttsProviderSelect");
+        const fbSel = document.getElementById("ttsFallbackSelect");
+        const urlInp = document.getElementById("ttsBaseUrlInput");
+        if (provSel) provSel.value = cfg.tts_provider || "disabled";
+        if (fbSel) fbSel.value = cfg.tts_fallback_provider || "disabled";
+        if (urlInp) urlInp.value = cfg.tts_base_url || "";
+
+        const h = cfg.health || {};
+        if (badge) {
+          if (h.online) {
+            badge.textContent = h.fallback_active
+              ? `● 備援在線 (${h.fallback_provider || cfg.tts_fallback_provider})`
+              : `● 在線 (${h.provider || cfg.tts_provider})`;
+          } else if (!cfg.tts_enabled || cfg.tts_provider === "disabled") {
+            badge.textContent = "○ 已停用";
+          } else {
+            badge.textContent = `● 離線 (${cfg.tts_provider})`;
+          }
+        }
+        if (detail) {
+          detail.textContent = h.online
+            ? `目前生效：${h.fallback_active ? h.fallback_provider : (h.provider || cfg.tts_provider)}｜駐留/音色：${h.active_voice || h.loaded_character_id || "就緒"}`
+            : (h.error || "尚未連線或已停用");
+        }
+        renderTtsPowerState(statusData);
+        renderBibiboboVoiceList(voices);
+      } catch (err) {
+        if (badge) badge.textContent = "載入失敗";
+        if (detail) detail.textContent = `無法取得 TTS 狀態：${err.message}`;
+      }
+    }
+
+    // =====================================================================
+    // 純控制面：內網 WOL 裝置喚醒 UI（不進入對話區、未啟用時完全隱藏）
+    // =====================================================================
+    const wolState = {
+      enabled: false,
+      devices: [],            // [{ device_id, display_name, probe_configured, cooldown_sec }]
+      statuses: {},           // device_id -> { state, checked_at, last_wake_at, cooldown_remaining_sec, waking }
+      confirmTimers: {},      // device_id -> timeoutId（二次防誤觸確認）
+      pollTimers: {},         // device_id -> { intervalId, startedAt }
+      cooldownTimers: {},     // device_id -> intervalId
+    };
+
+    function stopWolPoll(deviceId) {
+      const entry = wolState.pollTimers[deviceId];
+      if (entry && entry.intervalId) {
+        clearInterval(entry.intervalId);
+      }
+      delete wolState.pollTimers[deviceId];
+      if (wolState.statuses[deviceId]) {
+        wolState.statuses[deviceId].waking = false;
+      }
+    }
+
+    function stopAllWolPolling() {
+      Object.keys(wolState.pollTimers).forEach((did) => stopWolPoll(did));
+      Object.keys(wolState.confirmTimers).forEach((did) => {
+        clearTimeout(wolState.confirmTimers[did]);
+        delete wolState.confirmTimers[did];
+      });
+      Object.keys(wolState.cooldownTimers).forEach((did) => {
+        clearInterval(wolState.cooldownTimers[did]);
+        delete wolState.cooldownTimers[did];
+      });
+    }
+
+    function startWolCooldownTicker(deviceId, seconds) {
+      if (wolState.cooldownTimers[deviceId]) {
+        clearInterval(wolState.cooldownTimers[deviceId]);
+        delete wolState.cooldownTimers[deviceId];
+      }
+      const rem = Math.max(0, Math.ceil(Number(seconds) || 0));
+      if (!wolState.statuses[deviceId]) {
+        wolState.statuses[deviceId] = { state: "unknown", cooldown_remaining_sec: rem, waking: false };
+      } else {
+        wolState.statuses[deviceId].cooldown_remaining_sec = rem;
+      }
+      if (rem <= 0) {
+        renderWolDeviceList();
+        return;
+      }
+      wolState.cooldownTimers[deviceId] = setInterval(() => {
+        const st = wolState.statuses[deviceId];
+        if (!st || st.cooldown_remaining_sec <= 1) {
+          if (st) st.cooldown_remaining_sec = 0;
+          clearInterval(wolState.cooldownTimers[deviceId]);
+          delete wolState.cooldownTimers[deviceId];
+        } else {
+          st.cooldown_remaining_sec -= 1;
+        }
+        renderWolDeviceList();
+      }, 1000);
+      renderWolDeviceList();
+    }
+
+    function renderWolDeviceList() {
+      const section = document.getElementById("wolControlSection");
+      const listEl = document.getElementById("wolDeviceList");
+      if (!section || !listEl) return;
+
+      if (!wolState.enabled || !Array.isArray(wolState.devices) || wolState.devices.length === 0) {
+        section.classList.add("hidden");
+        listEl.innerHTML = "";
+        return;
+      }
+
+      section.classList.remove("hidden");
+      listEl.innerHTML = "";
+
+      wolState.devices.forEach((dev) => {
+        const did = dev.device_id;
+        const st = wolState.statuses[did] || { state: "unknown", cooldown_remaining_sec: 0, waking: false };
+        const isConfirming = Boolean(wolState.confirmTimers[did]);
+        const cooldownRem = Math.max(0, Number(st.cooldown_remaining_sec) || 0);
+
+        const row = document.createElement("div");
+        row.className = "setting-row";
+        row.style.padding = "10px 12px";
+        row.style.borderRadius = "12px";
+        row.style.background = "var(--bg-elevated)";
+        row.style.border = "1px solid var(--border)";
+        row.style.gap = "10px";
+
+        const left = document.createElement("div");
+        const title = document.createElement("div");
+        title.className = "setting-title";
+        title.style.display = "flex";
+        title.style.alignItems = "center";
+        title.style.gap = "8px";
+
+        const dot = document.createElement("span");
+        dot.className = "status-dot";
+        let stateLabel = "狀態未知";
+        if (st.waking) {
+          dot.classList.add("warn");
+          stateLabel = "喚醒中...";
+        } else if (st.state === "online") {
+          dot.classList.add("ok");
+          stateLabel = "在線";
+        } else if (st.state === "offline") {
+          dot.classList.add("muted");
+          stateLabel = "離線";
+        } else {
+          dot.classList.add("muted");
+          stateLabel = "狀態未知";
+        }
+
+        const nameSpan = document.createElement("span");
+        nameSpan.textContent = dev.display_name || did;
+
+        const badge = document.createElement("span");
+        badge.className = "mode-pill";
+        badge.textContent = stateLabel;
+
+        title.appendChild(dot);
+        title.appendChild(nameSpan);
+        title.appendChild(badge);
+
+        const desc = document.createElement("div");
+        desc.className = "setting-desc";
+        const parts = [`代號：${did}`];
+        if (st.checked_at) {
+          parts.push(`探測：${new Date(st.checked_at).toLocaleTimeString()}`);
+        }
+        if (st.last_wake_at) {
+          parts.push(`上次喚醒：${new Date(st.last_wake_at).toLocaleTimeString()}`);
+        }
+        desc.textContent = parts.join(" ｜ ");
+
+        left.appendChild(title);
+        left.appendChild(desc);
+
+        const actions = document.createElement("div");
+        actions.style.display = "inline-flex";
+        actions.style.gap = "8px";
+        actions.style.flexWrap = "wrap";
+
+        const refreshBtn = document.createElement("button");
+        refreshBtn.type = "button";
+        refreshBtn.className = "mini-pill-btn";
+        refreshBtn.textContent = "重新整理";
+        refreshBtn.addEventListener("click", () => {
+          void refreshSingleWolStatus(did, { force: true });
+        });
+
+        const wakeBtn = document.createElement("button");
+        wakeBtn.type = "button";
+        wakeBtn.className = isConfirming ? "primary-pill-btn" : "glass glass-pill-btn";
+        if (cooldownRem > 0) {
+          wakeBtn.disabled = true;
+          wakeBtn.textContent = `冷卻中 (${cooldownRem}s)`;
+        } else if (isConfirming) {
+          wakeBtn.textContent = "確認喚醒？";
+        } else {
+          wakeBtn.textContent = "喚醒開機";
+        }
+        wakeBtn.addEventListener("click", () => {
+          if (cooldownRem > 0) return;
+          if (!wolState.confirmTimers[did]) {
+            wolState.confirmTimers[did] = setTimeout(() => {
+              delete wolState.confirmTimers[did];
+              renderWolDeviceList();
+            }, 5000);
+            renderWolDeviceList();
+            return;
+          }
+          clearTimeout(wolState.confirmTimers[did]);
+          delete wolState.confirmTimers[did];
+          void triggerWolWake(did);
+        });
+
+        actions.appendChild(refreshBtn);
+        actions.appendChild(wakeBtn);
+
+        row.appendChild(left);
+        row.appendChild(actions);
+        listEl.appendChild(row);
+      });
+    }
+
+    async function refreshSingleWolStatus(deviceId, { force = false } = {}) {
+      try {
+        const res = await fetch(`/api/ops/wol/${encodeURIComponent(deviceId)}/status?force=${force ? "true" : "false"}`);
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data?.error?.message || `HTTP ${res.status}`);
+        }
+        const prev = wolState.statuses[deviceId] || {};
+        const stillWaking = Boolean(prev.waking) && data.state !== "online";
+        wolState.statuses[deviceId] = {
+          state: data.state || "unknown",
+          checked_at: data.checked_at || null,
+          last_wake_at: data.last_wake_at || null,
+          cooldown_remaining_sec: Number(data.cooldown_remaining_sec) || 0,
+          waking: stillWaking,
+        };
+        if (data.state === "online") {
+          stopWolPoll(deviceId);
+        }
+        if ((Number(data.cooldown_remaining_sec) || 0) > 0 && !wolState.cooldownTimers[deviceId]) {
+          startWolCooldownTicker(deviceId, Number(data.cooldown_remaining_sec));
+        } else {
+          renderWolDeviceList();
+        }
+        return data;
+      } catch (err) {
+        if (force) {
+          showFeedback(`查詢裝置 ${deviceId} 狀態失敗：${err.message}`);
+        }
+        return null;
+      }
+    }
+
+    async function triggerWolWake(deviceId) {
+      const prev = wolState.statuses[deviceId] || {};
+      wolState.statuses[deviceId] = { ...prev, waking: true };
+      renderWolDeviceList();
+      try {
+        const res = await fetch(`/api/ops/wol/${encodeURIComponent(deviceId)}/wake`, { method: "POST" });
+        const data = await res.json();
+        if (!res.ok) {
+          if (res.status === 429 && data?.error?.cooldown_remaining_sec) {
+            startWolCooldownTicker(deviceId, data.error.cooldown_remaining_sec);
+          }
+          wolState.statuses[deviceId].waking = false;
+          renderWolDeviceList();
+          showFeedback(data?.error?.message || `喚醒裝置 ${deviceId} 失敗`);
+          return;
+        }
+        const cd = Number(data.cooldown_sec) || 10;
+        wolState.statuses[deviceId] = {
+          ...(wolState.statuses[deviceId] || {}),
+          last_wake_at: data.sent_at || new Date().toISOString(),
+          waking: true,
+        };
+        startWolCooldownTicker(deviceId, cd);
+        showFeedback(`已送出喚醒封包至 ${deviceId}，開始輪詢在線狀態...`);
+
+        // 觸發成功後每 4 秒輪詢一次，上限 60 秒，偵測到 online 即自動停止
+        stopWolPoll(deviceId);
+        wolState.statuses[deviceId].waking = true;
+        const startedAt = Date.now();
+        const intervalId = setInterval(async () => {
+          if (state.page !== "settings" || Date.now() - startedAt >= 60_000) {
+            stopWolPoll(deviceId);
+            renderWolDeviceList();
+            return;
+          }
+          const latest = await refreshSingleWolStatus(deviceId, { force: true });
+          if (latest && latest.state === "online") {
+            stopWolPoll(deviceId);
+            showFeedback(`裝置 ${latest.display_name || deviceId} 已上線！`);
+            renderWolDeviceList();
+          }
+        }, 4000);
+        wolState.pollTimers[deviceId] = { intervalId, startedAt };
+      } catch (err) {
+        if (wolState.statuses[deviceId]) wolState.statuses[deviceId].waking = false;
+        renderWolDeviceList();
+        showFeedback(`喚醒裝置 ${deviceId} 失敗：${err.message}`);
+      }
+    }
+
+    async function refreshWolDevicesPanel({ forceStatus = false } = {}) {
+      try {
+        const res = await fetch("/api/ops/wol/devices");
+        if (!res.ok) {
+          wolState.enabled = false;
+          wolState.devices = [];
+          renderWolDeviceList();
+          return;
+        }
+        const data = await res.json();
+        wolState.enabled = Boolean(data.enabled);
+        wolState.devices = Array.isArray(data.devices) ? data.devices : [];
+        renderWolDeviceList();
+        if (wolState.enabled && wolState.devices.length > 0) {
+          await Promise.all(
+            wolState.devices.map((d) => refreshSingleWolStatus(d.device_id, { force: forceStatus }))
+          );
+        }
+      } catch {
+        wolState.enabled = false;
+        wolState.devices = [];
+        renderWolDeviceList();
+      }
+    }
+
+    async function refreshDiunUpdatesPanel() {
+      const listEl = document.getElementById("diunUpdatesList");
+      if (!listEl) return;
+      try {
+        const res = await fetch("/api/ops/diun/updates?pending_only=false");
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        const updates = Array.isArray(data.updates) ? data.updates : [];
+        listEl.innerHTML = "";
+        if (!updates.length) {
+          const empty = document.createElement("div");
+          empty.className = "muted-empty";
+          empty.textContent = "目前尚無 DIUN 推送的待核准容器映像更新。";
+          listEl.appendChild(empty);
+          return;
+        }
+        for (const item of updates) {
+          const row = document.createElement("div");
+          row.className = "setting-row";
+          row.style.padding = "10px 12px";
+          row.style.borderRadius = "12px";
+          row.style.border = "1px solid var(--border)";
+
+          const info = document.createElement("div");
+          const title = document.createElement("div");
+          title.className = "setting-title";
+          title.textContent = `${item.container_name || "(未指定容器)"} · ${item.image || ""}`;
+          const desc = document.createElement("div");
+          desc.className = "setting-desc";
+          const stateMap = { pending_approval: "待核准", applied: "已更新", dismissed: "已忽略" };
+          desc.textContent = `狀態：${stateMap[item.state] || item.state}${item.protected ? " · 受保護名單（禁止自動更新）" : ""} · ${item.received_at || ""}`;
+          info.appendChild(title);
+          info.appendChild(desc);
+
+          const actions = document.createElement("div");
+          actions.style.display = "inline-flex";
+          actions.style.gap = "6px";
+          actions.style.flexWrap = "wrap";
+
+          if (item.state === "pending_approval") {
+            if (!item.protected && item.container_name) {
+              const approveBtn = document.createElement("button");
+              approveBtn.type = "button";
+              approveBtn.className = "mini-pill-btn";
+              approveBtn.textContent = "核准更新";
+              approveBtn.addEventListener("click", async () => {
+                approveBtn.disabled = true;
+                try {
+                  const uRes = await fetch(`/api/ops/docker/${encodeURIComponent(item.container_name)}/update`, {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({
+                      approved: true,
+                      image: item.image || "",
+                      notice_id: item.notice_id,
+                    }),
+                  });
+                  const uData = await uRes.json();
+                  if (!uRes.ok) throw new Error(uData?.error?.message || uData?.detail || `HTTP ${uRes.status}`);
+                  showFeedback(
+                    uData.rolled_back
+                      ? `容器 ${item.container_name} 健康檢查未通過，已自動以舊 Digest Rollback。`
+                      : `容器 ${item.container_name} 已核准更新完成。`
+                  );
+                  await refreshDiunUpdatesPanel();
+                } catch (err) {
+                  approveBtn.disabled = false;
+                  showFeedback(`更新失敗：${err.message}`);
+                }
+              });
+              actions.appendChild(approveBtn);
+            }
+            const dismissBtn = document.createElement("button");
+            dismissBtn.type = "button";
+            dismissBtn.className = "mini-pill-btn";
+            dismissBtn.textContent = "忽略";
+            dismissBtn.addEventListener("click", async () => {
+              try {
+                await fetch(`/api/ops/diun/updates/${encodeURIComponent(item.notice_id)}/dismiss`, { method: "POST" });
+                await refreshDiunUpdatesPanel();
+              } catch (err) {
+                showFeedback(`忽略通知失敗：${err.message}`);
+              }
+            });
+            actions.appendChild(dismissBtn);
+          }
+
+          row.appendChild(info);
+          row.appendChild(actions);
+          listEl.appendChild(row);
+        }
+      } catch (err) {
+        listEl.innerHTML = "";
+        const errDiv = document.createElement("div");
+        errDiv.className = "muted-empty";
+        errDiv.textContent = `載入 DIUN 更新清單失敗：${err.message}`;
+        listEl.appendChild(errDiv);
+      }
+    }
+
+    async function refreshSandboxSkillsPanel() {
+      const listEl = document.getElementById("sandboxSkillsList");
+      if (!listEl) return;
+      try {
+        const res = await fetch("/api/sandbox/skills");
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        const staging = Array.isArray(data.staging) ? data.staging : [];
+        const published = Array.isArray(data.published) ? data.published : [];
+        listEl.innerHTML = "";
+        if (!staging.length && !published.length) {
+          const empty = document.createElement("div");
+          empty.className = "muted-empty";
+          empty.textContent = "目前尚無待審核或已發布的沙盒 Skill。";
+          listEl.appendChild(empty);
+          return;
+        }
+
+        const renderGroup = (titleText, items, stage) => {
+          if (!items.length) return;
+          const groupTitle = document.createElement("div");
+          groupTitle.style.cssText = "font-size: 12px; font-weight: 600; opacity: 0.8; margin-top: 4px;";
+          groupTitle.textContent = titleText;
+          listEl.appendChild(groupTitle);
+
+          for (const item of items) {
+            const card = document.createElement("div");
+            card.style.cssText =
+              "border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px;";
+
+            const topRow = document.createElement("div");
+            topRow.style.cssText = "display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;";
+
+            const info = document.createElement("div");
+            const nameEl = document.createElement("div");
+            nameEl.style.fontWeight = "600";
+            nameEl.textContent = `${item.skill_id} ${stage === "published" ? "（已發布 · 主 Agent 可用）" : "（待審核）"}`;
+            const metaEl = document.createElement("div");
+            metaEl.style.cssText = "font-size: 12px; opacity: 0.78;";
+            metaEl.textContent = `SKILL.md: ${item.size_bytes || 0} B ｜ tool.py: ${item.has_tool_py ? "有" : "無"} ｜ manifest: ${item.has_manifest ? "有" : "無"}`;
+            info.appendChild(nameEl);
+            info.appendChild(metaEl);
+
+            const btns = document.createElement("div");
+            btns.style.cssText = "display: flex; gap: 6px; flex-wrap: wrap;";
+
+            const previewBox = document.createElement("pre");
+            previewBox.style.cssText =
+              "display: none; margin: 0; padding: 8px; border-radius: 8px; background: rgba(0,0,0,0.18); font-size: 11px; max-height: 240px; overflow: auto; white-space: pre-wrap;";
+
+            const previewBtn = document.createElement("button");
+            previewBtn.type = "button";
+            previewBtn.className = "mini-pill-btn";
+            previewBtn.textContent = "預覽程式碼";
+            previewBtn.addEventListener("click", async () => {
+              if (previewBox.style.display === "block") {
+                previewBox.style.display = "none";
+                return;
+              }
+              try {
+                const r = await fetch(`/api/sandbox/skills/${encodeURIComponent(stage)}/${encodeURIComponent(item.skill_id)}`);
+                const d = await r.json();
+                if (!r.ok) throw new Error((d.error && d.error.message) || `HTTP ${r.status}`);
+                const files = d.files || {};
+                const parts = Object.keys(files).map((fn) => `=== ${fn} ===\n${files[fn]}`);
+                previewBox.textContent = parts.join("\n\n") || "（無可預覽檔案）";
+                previewBox.style.display = "block";
+              } catch (err) {
+                showFeedback(`預覽失敗：${err.message}`);
+              }
+            });
+            btns.appendChild(previewBtn);
+
+            if (stage === "staging") {
+              const approveBtn = document.createElement("button");
+              approveBtn.type = "button";
+              approveBtn.className = "mini-pill-btn";
+              approveBtn.textContent = "✓ 核准發布";
+              approveBtn.addEventListener("click", async () => {
+                approveBtn.disabled = true;
+                try {
+                  const r = await fetch(`/api/sandbox/skills/${encodeURIComponent(item.skill_id)}/approve`, { method: "POST" });
+                  const d = await r.json();
+                  if (!r.ok) throw new Error((d.error && d.error.message) || `HTTP ${r.status}`);
+                  showFeedback(`已核准發布 Skill：${item.skill_id}（主 Agent 即可直接調用）`);
+                  await refreshSandboxSkillsPanel();
+                } catch (err) {
+                  approveBtn.disabled = false;
+                  showFeedback(`審核發布失敗：${err.message}`);
+                }
+              });
+              btns.appendChild(approveBtn);
+
+              const rejectBtn = document.createElement("button");
+              rejectBtn.type = "button";
+              rejectBtn.className = "mini-pill-btn";
+              rejectBtn.textContent = "✕ 退回";
+              rejectBtn.addEventListener("click", async () => {
+                try {
+                  const r = await fetch(`/api/sandbox/skills/${encodeURIComponent(item.skill_id)}/reject`, { method: "POST" });
+                  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+                  showFeedback(`已退回並移除 staging Skill：${item.skill_id}`);
+                  await refreshSandboxSkillsPanel();
+                } catch (err) {
+                  showFeedback(`退回失敗：${err.message}`);
+                }
+              });
+              btns.appendChild(rejectBtn);
+            } else {
+              const delBtn = document.createElement("button");
+              delBtn.type = "button";
+              delBtn.className = "mini-pill-btn";
+              delBtn.textContent = "下架";
+              delBtn.addEventListener("click", async () => {
+                try {
+                  const r = await fetch(`/api/sandbox/skills/published/${encodeURIComponent(item.skill_id)}`, { method: "DELETE" });
+                  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+                  showFeedback(`已下架 Skill：${item.skill_id}`);
+                  await refreshSandboxSkillsPanel();
+                } catch (err) {
+                  showFeedback(`下架失敗：${err.message}`);
+                }
+              });
+              btns.appendChild(delBtn);
+            }
+
+            topRow.appendChild(info);
+            topRow.appendChild(btns);
+            card.appendChild(topRow);
+            card.appendChild(previewBox);
+            listEl.appendChild(card);
+          }
+        };
+
+        renderGroup("待人工審核（staging）", staging, "staging");
+        renderGroup("已核准發布（published）", published, "published");
+      } catch (err) {
+        listEl.innerHTML = "";
+        const errDiv = document.createElement("div");
+        errDiv.className = "muted-empty";
+        errDiv.textContent = `載入沙盒 Skill 清單失敗：${err.message}`;
+        listEl.appendChild(errDiv);
+      }
+    }
+
+    (function bindWolPanelButtons() {
+      const refreshAllBtn = document.getElementById("refreshWolDevicesBtn");
+      if (refreshAllBtn) {
+        refreshAllBtn.addEventListener("click", () => {
+          void refreshWolDevicesPanel({ forceStatus: true });
+        });
+      }
+      const refreshDiunBtn = document.getElementById("refreshDiunUpdatesBtn");
+      if (refreshDiunBtn) {
+        refreshDiunBtn.addEventListener("click", () => {
+          void refreshDiunUpdatesPanel();
+        });
+      }
+      const refreshSandboxBtn = document.getElementById("refreshSandboxSkillsBtn");
+      if (refreshSandboxBtn) {
+        refreshSandboxBtn.addEventListener("click", () => {
+          void refreshSandboxSkillsPanel();
+        });
+      }
+      void refreshDiunUpdatesPanel();
+      void refreshSandboxSkillsPanel();
+    })();
 
     init();
   </script>

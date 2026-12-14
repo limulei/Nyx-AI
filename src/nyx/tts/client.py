@@ -25,6 +25,7 @@ TTSFailureReason = Literal[
     "unsupported_text",
     "synthesis_error",
     "missing_ref_audio",
+    "container_starting",
 ]
 
 

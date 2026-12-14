@@ -16,17 +16,15 @@ import aiosqlite
 
 # 規格書第 2.2 節完整 DDL（4 張表 + 4 組索引）
 AGENT_SCHEMA_STATEMENTS: tuple[str, ...] = (
-    # 1. 項目聊天室主表（1 項目 ↔ 1 聊天室 ↔ 1 可回收 Herdr Workspace）
+    # 1. 項目聊天室主表（1 項目 ↔ 1 技術協調聊天室）
     """
     CREATE TABLE IF NOT EXISTS agent_projects (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         title TEXT NOT NULL,
-        status TEXT NOT NULL DEFAULT 'active'
-            CHECK(status IN ('active', 'waiting_approval', 'completed', 'failed', 'archived')),
+        status TEXT NOT NULL DEFAULT 'open'
+            CHECK(status IN ('open', 'archived')),
         cwd TEXT NOT NULL,
         source_character_id TEXT,
-        herdr_workspace_id TEXT,
-        active_panes_json TEXT NOT NULL DEFAULT '{}',
         tech_summary TEXT NOT NULL DEFAULT '',
         brief_for_chat TEXT NOT NULL DEFAULT '',
         summarized_up_to_id INTEGER NOT NULL DEFAULT 0,
@@ -45,7 +43,7 @@ AGENT_SCHEMA_STATEMENTS: tuple[str, ...] = (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         project_id INTEGER NOT NULL,
         role TEXT NOT NULL CHECK(role IN ('user', 'orchestrator', 'worker', 'system')),
-        engine TEXT CHECK(engine IS NULL OR engine IN ('codex', 'pi', 'agy', 'herdr_cmd')),
+        engine TEXT CHECK(engine IS NULL OR engine IN ('pi', 'agy', 'ops_bridge')),
         content TEXT NOT NULL,
         meta_json TEXT NOT NULL DEFAULT '{}',
         created_at TEXT NOT NULL,
@@ -61,7 +59,7 @@ AGENT_SCHEMA_STATEMENTS: tuple[str, ...] = (
     CREATE TABLE IF NOT EXISTS agent_jobs (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         project_id INTEGER NOT NULL,
-        engine TEXT NOT NULL CHECK(engine IN ('codex', 'pi', 'agy', 'herdr_cmd')),
+        engine TEXT NOT NULL CHECK(engine IN ('pi', 'agy', 'ops_bridge')),
         pane_id TEXT,
         prompt_text TEXT NOT NULL,
         status TEXT NOT NULL DEFAULT 'queued'
@@ -145,8 +143,262 @@ class AgentDatabase:
         for statement in AGENT_SCHEMA_STATEMENTS:
             await conn.execute(statement)
         await conn.commit()
+        await self._migrate_agent_projects_status_check(conn)
+        await self._migrate_agent_engine_checks(conn)
+        await self._migrate_drop_legacy_herdr_columns(conn)
 
         self._conn = conn
+
+    @staticmethod
+    async def _migrate_agent_projects_status_check(conn: aiosqlite.Connection) -> None:
+        """冪等遷移舊版 agent_projects 狀態為二元 open / archived：
+        - active / waiting_approval / failed -> open
+        - completed / archived -> archived（絕不把已完成項目復活為 open）
+        """
+        async with conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'agent_projects'"
+        ) as cur:
+            row = await cur.fetchone()
+        if row is None or not row["sql"]:
+            return
+        ddl = str(row["sql"])
+        if "'active'" not in ddl and "'completed'" not in ddl and "'waiting_approval'" not in ddl and "'open'" in ddl:
+            return
+
+        await conn.execute("PRAGMA foreign_keys = OFF;")
+        try:
+            await conn.execute("BEGIN;")
+            await conn.execute(
+                """
+                CREATE TABLE agent_projects__new (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    title TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'open'
+                        CHECK(status IN ('open', 'archived')),
+                    cwd TEXT NOT NULL,
+                    source_character_id TEXT,
+                    tech_summary TEXT NOT NULL DEFAULT '',
+                    brief_for_chat TEXT NOT NULL DEFAULT '',
+                    summarized_up_to_id INTEGER NOT NULL DEFAULT 0,
+                    last_active_at TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                )
+                """
+            )
+            await conn.execute(
+                """
+                INSERT INTO agent_projects__new (
+                    id, title, status, cwd, source_character_id,
+                    tech_summary, brief_for_chat, summarized_up_to_id,
+                    last_active_at, created_at, updated_at
+                )
+                SELECT
+                    id,
+                    title,
+                    CASE
+                        WHEN status IN ('completed', 'archived') THEN 'archived'
+                        ELSE 'open'
+                    END,
+                    cwd, source_character_id,
+                    tech_summary, brief_for_chat, summarized_up_to_id,
+                    last_active_at, created_at, updated_at
+                FROM agent_projects
+                """
+            )
+            await conn.execute("DROP TABLE agent_projects;")
+            await conn.execute("ALTER TABLE agent_projects__new RENAME TO agent_projects;")
+            await conn.execute(
+                """
+                CREATE INDEX IF NOT EXISTS idx_agent_projects_status_active
+                    ON agent_projects (status, last_active_at DESC, id DESC)
+                """
+            )
+            await conn.commit()
+        except Exception:
+            await conn.rollback()
+            raise
+        finally:
+            await conn.execute("PRAGMA foreign_keys = ON;")
+
+    @staticmethod
+    async def _migrate_agent_engine_checks(conn: aiosqlite.Connection) -> None:
+        """冪等遷移舊版 agent_messages 與 agent_jobs 之 engine CHECK 約束（收斂為 pi / agy / ops_bridge）。"""
+        async with conn.execute(
+            "SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name IN ('agent_messages', 'agent_jobs')"
+        ) as cur:
+            rows = {str(r["name"]): str(r["sql"] or "") for r in await cur.fetchall()}
+
+        need_msgs = "agent_messages" in rows and (
+            "'ops_bridge'" not in rows["agent_messages"] or "'codex'" in rows["agent_messages"]
+        )
+        need_jobs = "agent_jobs" in rows and (
+            "'ops_bridge'" not in rows["agent_jobs"] or "'codex'" in rows["agent_jobs"]
+        )
+        if not need_msgs and not need_jobs:
+            return
+
+        await conn.execute("PRAGMA foreign_keys = OFF;")
+        try:
+            await conn.execute("BEGIN;")
+            if need_msgs:
+                await conn.execute(
+                    """
+                    CREATE TABLE agent_messages__new (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        project_id INTEGER NOT NULL,
+                        role TEXT NOT NULL CHECK(role IN ('user', 'orchestrator', 'worker', 'system')),
+                        engine TEXT CHECK(engine IS NULL OR engine IN ('pi', 'agy', 'ops_bridge')),
+                        content TEXT NOT NULL,
+                        meta_json TEXT NOT NULL DEFAULT '{}',
+                        created_at TEXT NOT NULL,
+                        FOREIGN KEY (project_id) REFERENCES agent_projects(id) ON DELETE CASCADE
+                    )
+                    """
+                )
+                await conn.execute(
+                    """
+                    INSERT INTO agent_messages__new (id, project_id, role, engine, content, meta_json, created_at)
+                    SELECT
+                        id,
+                        project_id,
+                        role,
+                        CASE
+                            WHEN engine IS NULL THEN NULL
+                            WHEN engine IN ('pi', 'agy', 'ops_bridge') THEN engine
+                            ELSE 'pi'
+                        END,
+                        content, meta_json, created_at
+                    FROM agent_messages
+                    """
+                )
+                await conn.execute("DROP TABLE agent_messages;")
+                await conn.execute("ALTER TABLE agent_messages__new RENAME TO agent_messages;")
+                await conn.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_agent_messages_project_id ON agent_messages (project_id, id ASC)"
+                )
+
+            if need_jobs:
+                await conn.execute(
+                    """
+                    CREATE TABLE agent_jobs__new (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        project_id INTEGER NOT NULL,
+                        engine TEXT NOT NULL CHECK(engine IN ('pi', 'agy', 'ops_bridge')),
+                        pane_id TEXT,
+                        prompt_text TEXT NOT NULL,
+                        status TEXT NOT NULL DEFAULT 'queued'
+                            CHECK(status IN ('queued', 'running', 'blocked', 'awaiting_approval', 'done', 'failed', 'cancelled')),
+                        risk_reason TEXT NOT NULL DEFAULT '',
+                        approval_payload_json TEXT NOT NULL DEFAULT '{}',
+                        approval_decision TEXT CHECK(approval_decision IS NULL OR approval_decision IN ('approved', 'rejected', 'manual_input')),
+                        approval_note TEXT NOT NULL DEFAULT '',
+                        approved_at TEXT,
+                        result_summary TEXT NOT NULL DEFAULT '',
+                        error_message TEXT NOT NULL DEFAULT '',
+                        started_at TEXT,
+                        finished_at TEXT,
+                        created_at TEXT NOT NULL,
+                        FOREIGN KEY (project_id) REFERENCES agent_projects(id) ON DELETE CASCADE
+                    )
+                    """
+                )
+                await conn.execute(
+                    """
+                    INSERT INTO agent_jobs__new (
+                        id, project_id, engine, pane_id, prompt_text, status,
+                        risk_reason, approval_payload_json, approval_decision, approval_note,
+                        approved_at, result_summary, error_message, started_at, finished_at, created_at
+                    )
+                    SELECT
+                        id,
+                        project_id,
+                        CASE
+                            WHEN engine IN ('pi', 'agy', 'ops_bridge') THEN engine
+                            ELSE 'pi'
+                        END,
+                        pane_id, prompt_text, status,
+                        risk_reason, approval_payload_json, approval_decision, approval_note,
+                        approved_at, result_summary, error_message, started_at, finished_at, created_at
+                    FROM agent_jobs
+                    """
+                )
+                await conn.execute("DROP TABLE agent_jobs;")
+                await conn.execute("ALTER TABLE agent_jobs__new RENAME TO agent_jobs;")
+                await conn.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_agent_jobs_project_status ON agent_jobs (project_id, status, id DESC)"
+                )
+            await conn.commit()
+        except Exception:
+            await conn.rollback()
+            raise
+        finally:
+            await conn.execute("PRAGMA foreign_keys = ON;")
+
+    @staticmethod
+    async def _migrate_drop_legacy_herdr_columns(conn: aiosqlite.Connection) -> None:
+        """冪等遷移：安全移除 agent_projects 舊版 Herdr 欄位（herdr_workspace_id / active_panes_json），完整保留既有資料。"""
+        async with conn.execute("PRAGMA table_info(agent_projects)") as cur:
+            col_names = {str(r["name"]) for r in await cur.fetchall()}
+        legacy_cols = {"herdr_workspace_id", "active_panes_json"}
+        if not (col_names & legacy_cols) and not any(c.startswith("herdr_") for c in col_names):
+            return
+
+        await conn.execute("PRAGMA foreign_keys = OFF;")
+        try:
+            await conn.execute("BEGIN;")
+            await conn.execute(
+                """
+                CREATE TABLE agent_projects__clean (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    title TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'open'
+                        CHECK(status IN ('open', 'archived')),
+                    cwd TEXT NOT NULL,
+                    source_character_id TEXT,
+                    tech_summary TEXT NOT NULL DEFAULT '',
+                    brief_for_chat TEXT NOT NULL DEFAULT '',
+                    summarized_up_to_id INTEGER NOT NULL DEFAULT 0,
+                    last_active_at TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                )
+                """
+            )
+            await conn.execute(
+                """
+                INSERT INTO agent_projects__clean (
+                    id, title, status, cwd, source_character_id,
+                    tech_summary, brief_for_chat, summarized_up_to_id,
+                    last_active_at, created_at, updated_at
+                )
+                SELECT
+                    id,
+                    title,
+                    CASE
+                        WHEN status IN ('completed', 'archived') THEN 'archived'
+                        ELSE 'open'
+                    END,
+                    cwd, source_character_id,
+                    tech_summary, brief_for_chat, summarized_up_to_id,
+                    last_active_at, created_at, updated_at
+                FROM agent_projects
+                """
+            )
+            await conn.execute("DROP TABLE agent_projects;")
+            await conn.execute("ALTER TABLE agent_projects__clean RENAME TO agent_projects;")
+            await conn.execute(
+                """
+                CREATE INDEX IF NOT EXISTS idx_agent_projects_status_active
+                    ON agent_projects (status, last_active_at DESC, id DESC)
+                """
+            )
+            await conn.commit()
+        except Exception:
+            await conn.rollback()
+            raise
+        finally:
+            await conn.execute("PRAGMA foreign_keys = ON;")
 
     async def close(self) -> None:
         """安全關閉 `agent.db` 連線。"""

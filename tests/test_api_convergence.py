@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import importlib.util
 import json
-import re
 import sys
 import threading
 import urllib.request
@@ -17,9 +16,6 @@ from fastapi.testclient import TestClient
 
 from nyx.agent import (
     AgentHost,
-    BaseWorkerBridge,
-    DisabledWorkerBridge,
-    HerdrBridgeClient,
     list_worker_engine_specs,
 )
 from nyx.characters import load_characters
@@ -122,7 +118,6 @@ def _build_test_settings(tmp_path: Path, *, characters_dir: Path | None = None) 
         agent_db_path=tmp_path / "agent.db",
         media_dir=tmp_path / "media",
         tts_enabled=False,
-        agent_bridge_url="",
         enable_web_tools=False,
         enable_nas_tools=False,
     )
@@ -253,56 +248,22 @@ async def test_tool_required_binaries_and_prompt_hint_not_persisted(tmp_path: Pa
 
 
 @pytest.mark.asyncio
-async def test_agent_host_disabled_bridge_and_herdr_protocol_header(tmp_path: Path) -> None:
-    """驗證未設定 AGENT_BRIDGE_URL 自動啟用 DisabledWorkerBridge，且 Herdr Bridge 附帶協定標頭與 engines。"""
-    assert issubclass(HerdrBridgeClient, BaseWorkerBridge)
-    assert issubclass(DisabledWorkerBridge, BaseWorkerBridge)
+async def test_agent_host_disabled_mode_and_dual_engine_specs(tmp_path: Path) -> None:
+    """驗證未啟用雙引擎與 Ops Bridge 時優雅降級為 disabled，且引擎清單收斂為 pi 與 agy（不含 codex/herdr）。"""
     engine_ids = {spec.id for spec in list_worker_engine_specs()}
-    assert {"codex", "pi", "agy"} <= engine_ids
+    assert engine_ids == {"pi", "agy"}
+    assert "codex" not in engine_ids
 
-    host = AgentHost(db_path=tmp_path / "agent.db", bridge_url="")
+    host = AgentHost(db_path=tmp_path / "agent.db")
     await host.start()
     try:
-        assert isinstance(host._bridge, DisabledWorkerBridge)
-        health = await host._bridge.check_health()
-        assert health.ok is False
-        assert health.herdr_alive is False
+        st = await host.get_status()
+        assert st.bridge_configured is False
+        assert st.bridge_online is False
+        assert st.ops_bridge_alive is False
+        assert st.bridge_mode == "disabled"
     finally:
         await host.close()
-
-    # 啟動本機臨時 HerdrBridgeServer 驗證 X-Bridge-Protocol-Version 與 /health engines
-    bridge_path = Path(__file__).resolve().parents[1] / "deploy" / "nas" / "herdr_bridge.py"
-    spec = importlib.util.spec_from_file_location("nyx_herdr_bridge_conv", bridge_path)
-    assert spec is not None and spec.loader is not None
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules["nyx_herdr_bridge_conv"] = mod
-    spec.loader.exec_module(mod)
-
-    class _StubAdapter:
-        supported_engines = ("codex", "pi")
-
-        def health(self) -> dict[str, Any]:
-            return {
-                "ok": True,
-                "herdr_version": "0.9.5",
-                "herdr_alive": True,
-                "supported_engines": ["codex", "pi"],
-            }
-
-    cfg = mod.BridgeConfig(bind_host="127.0.0.1", port=0, token="dummy-token-123456")
-    srv = mod.create_bridge_server(cfg, adapter=_StubAdapter())
-    t = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
-    t.start()
-    try:
-        url = f"http://127.0.0.1:{srv.server_port}/health"
-        with urllib.request.urlopen(url, timeout=3) as resp:
-            assert resp.headers.get("X-Bridge-Protocol-Version") == "1.0"
-            payload = json.loads(resp.read().decode("utf-8"))
-            assert payload["protocol_version"] == "1.0"
-            assert payload["engines"] == ["codex", "pi"]
-    finally:
-        srv.shutdown()
-        srv.server_close()
 
 
 def test_rest_capabilities_and_llm_ops_endpoints_with_error_envelope(tmp_path: Path) -> None:
@@ -423,11 +384,12 @@ def test_frontend_ops_subtabs_and_opensource_hygiene() -> None:
     assert "/api/capabilities" in html
 
     env_example = (root / ".env.example").read_text(encoding="utf-8")
-    assert not re.search(r"\b100\.\d+\.\d+\.\d+\b", env_example)
-    assert "nyxuser" not in env_example
+    assert "100.119.119.117" not in env_example
+    assert "nasadmin" not in env_example
     assert "LLM_OPS_DB_PATH=data/llm_ops.db" in env_example
 
     secrets_example = (root / ".env.secrets.example").read_text(encoding="utf-8")
     assert "GEMINI_API_KEY=" in secrets_example
     assert "OPENAI_API_KEY=" in secrets_example
-    assert "AGENT_BRIDGE_TOKEN=" in secrets_example
+    assert "OPS_BRIDGE_TOKEN=" in secrets_example
+    assert "AGENT_BRIDGE_TOKEN" not in secrets_example

@@ -5,6 +5,11 @@
 !.env.example
 !.env.secrets.example
 
+# 宿主機 Ops Bridge 本機設定（含真實區網拓撲／MAC／IP，嚴禁入庫，僅追蹤 .example.json 範本）
+deploy/nas/ops_bridge.config.json
+deploy/nas/*.local.json
+!deploy/nas/ops_bridge.config.example.json
+
 # Python 虛擬環境
 .venv/
 venv/
@@ -48,8 +53,3 @@ htmlcov/
 .idea/
 .DS_Store
 Thumbs.db
-
-# Live2D 專有 SDK Core 與個人模型資產（請依 docs/LIVE2D_INTEGRATION.md 自行放入）
-static/live2d/live2dcubismcore.min.js
-static/live2d/lib/live2dcubismcore.min.js
-static/live2d/models/v0_4/

@@ -1,15 +1,16 @@
-"""NAS 唯讀監控工具（Milestone A2：psutil + docker-socket-proxy + 宿主機狀態快照）。
+"""NAS 唯讀監控工具（Milestone A2 / 方案 C 整併版：psutil + Host Ops Bridge）。
 
 提供 3 支高內聚唯讀工具（全部 `risk_level="read_only"`）：
 1. `get_nas_health(include_disks=True, include_temps=True)`：
    透過 `psutil` 與唯讀掛載之 `/host/proc`、`/sys/class/hwmon`、`/sys/class/thermal`
    讀取宿主機 CPU、負載、開機天數、RAM/Swap、磁碟空間與溫度感測器，內建 5 秒快取與門檻警示。
 2. `get_docker_status(only_unhealthy=False, container_name=None)`：
-   以 `httpx` 直連內部隔離的 `tecnativa/docker-socket-proxy`（僅開 `CONTAINERS=1`、`INFO=1`），
-   只擷取白名單狀態欄位，**嚴格丟棄 `Config.Env`** 杜絕他容器機密外洩。
+   優先透過宿主機 `nyx-ops-bridge`（`GET /v1/docker/containers`）取得白名單容器狀態摘要
+   （選填相容舊 `docker-socket-proxy`），**嚴格丟棄 `Config.Env`** 杜絕他容器機密外洩。
 3. `get_nas_storage_and_jobs()`：
-   讀取宿主機每 10 分鐘原子寫入之唯讀 `host_health.json`（ZFS `tank` 陣列狀態與 Scrub、
-   `sanoid` 5 個 dataset 最新快照時間、`smartd` 與 systemd timer 狀態），不開容器特權也不喚醒休眠硬碟。
+   優先透過宿主機 `nyx-ops-bridge`（`GET /v1/host/health`，內建 10 分鐘快取）取得 ZFS `tank` 狀態與 Scrub、
+   `sanoid` 5 個 dataset 最新快照時間、`smartd` 與 systemd timer 狀態（可向下相容本地 `host_health.json`），
+   不開容器特權、**絕不呼叫 `smartctl`**，100% 尊重 `-n standby` 不喚醒休眠硬碟。
 """
 
 from __future__ import annotations
@@ -223,6 +224,7 @@ class NASMonitorService:
         disk_mounts: str = "",
         docker_proxy_url: str = "",
         host_health_path: Path | None = None,
+        ops_bridge: Any | None = None,
         cache_ttl_seconds: float = DEFAULT_NAS_CACHE_TTL_SECONDS,
         docker_get_json: Callable[[str], Awaitable[Any]] | None = None,
         clock: Callable[[], datetime] | None = None,
@@ -233,6 +235,7 @@ class NASMonitorService:
         self._disk_mounts: list[tuple[str, str]] = parse_disk_mounts(disk_mounts)
         self._docker_proxy_url: str = docker_proxy_url.strip().rstrip("/")
         self._host_health_path: Path | None = host_health_path
+        self._ops_bridge: Any | None = ops_bridge
         self._cache_ttl_seconds: float = max(0.0, cache_ttl_seconds)
         self._docker_get_json = docker_get_json or (lambda u: _default_docker_get_json(u))
         self._clock: Callable[[], datetime] = clock or (lambda: datetime.now(UTC))
@@ -358,17 +361,110 @@ class NASMonitorService:
         self._health_cache[cache_key] = (now_mono, result)
         return result
 
+    def _has_ops_bridge(self) -> bool:
+        return self._ops_bridge is not None and bool(getattr(self._ops_bridge, "is_configured", False))
+
+    @staticmethod
+    def _build_docker_status_response(
+        summaries: list[dict[str, Any]],
+        *,
+        only_unhealthy: bool,
+        container_name: str | None,
+    ) -> dict[str, Any]:
+        running_cnt = sum(1 for c in summaries if c["state"] == "running")
+        exited_cnt = sum(1 for c in summaries if c["state"] == "exited")
+        unhealthy_cnt = sum(1 for c in summaries if c["health"] == "unhealthy")
+        restarting_cnt = sum(1 for c in summaries if c["state"] == "restarting")
+
+        alerts: list[str] = []
+        for c in summaries:
+            if c["health"] == "unhealthy":
+                alerts.append(f"容器 {c['name']} 健康檢查失敗（unhealthy）")
+            elif c["state"] == "restarting":
+                alerts.append(f"容器 {c['name']} 處於重啟迴圈（restarting）")
+            elif c["state"] != "running":
+                alerts.append(f"容器 {c['name']} 目前未運行（{c['state']}）")
+
+        target = (container_name or "").strip().lower()
+        if target:
+            matched = [c for c in summaries if target in str(c.get("name") or "").lower()]
+            if not matched:
+                return {
+                    "available": True,
+                    "query": container_name,
+                    "matched": [],
+                    "message": f"找不到名稱包含 '{container_name}' 的容器",
+                }
+            return {
+                "available": True,
+                "query": container_name,
+                "matched": matched[:3],
+            }
+
+        filtered = (
+            [c for c in summaries if c["state"] != "running" or c["health"] == "unhealthy"]
+            if only_unhealthy
+            else summaries
+        )
+        return {
+            "available": True,
+            "status": "warning" if alerts else "healthy",
+            "summary": {
+                "total": len(summaries),
+                "running": running_cnt,
+                "exited": exited_cnt,
+                "restarting": restarting_cnt,
+                "unhealthy": unhealthy_cnt,
+            },
+            "alerts": alerts,
+            "containers": filtered,
+        }
+
     async def get_docker_status(
         self,
         *,
         only_unhealthy: bool = False,
         container_name: str | None = None,
     ) -> dict[str, Any]:
-        """透過唯讀 `docker-socket-proxy` 查詢容器總覽或指定容器狀態（嚴格遮罩環境變數）。"""
+        """優先透過宿主機 Ops Bridge（`GET /v1/docker/containers`）查詢容器狀態（嚴格遮罩環境變數）。"""
+        if self._has_ops_bridge():
+            try:
+                payload = await self._ops_bridge.docker_list_containers()
+                raw_containers = payload.get("containers") if isinstance(payload, dict) else None
+                if isinstance(raw_containers, list):
+                    safe_summaries: list[dict[str, Any]] = []
+                    for item in raw_containers:
+                        if not isinstance(item, dict):
+                            continue
+                        name = str(item.get("name") or "").strip().lstrip("/")
+                        if not name:
+                            continue
+                        state = str(item.get("state") or "").strip().lower()
+                        safe_summaries.append(
+                            {
+                                "name": name,
+                                "image": str(item.get("image") or ""),
+                                "state": state,
+                                "status": str(item.get("status") or state),
+                                "health": str(item.get("health") or "none").lower(),
+                            }
+                        )
+                    return self._build_docker_status_response(
+                        safe_summaries,
+                        only_unhealthy=only_unhealthy,
+                        container_name=container_name,
+                    )
+            except Exception as exc:
+                if not self._docker_proxy_url:
+                    return {
+                        "available": False,
+                        "error": f"無法透過 Host Ops Bridge 取得容器清單：{exc}",
+                    }
+
         if not self._docker_proxy_url:
             return {
                 "available": False,
-                "error": "尚未設定 NAS_DOCKER_PROXY_URL（未啟用唯讀 docker-socket-proxy）",
+                "error": "尚未設定 OPS_BRIDGE_URL（亦未設定備用 NAS_DOCKER_PROXY_URL）",
             }
 
         try:
@@ -458,26 +554,41 @@ class NASMonitorService:
         }
 
     async def get_nas_storage_and_jobs(self) -> dict[str, Any]:
-        """唯讀解析宿主機 `host_health.json`（ZFS 陣列、Sanoid 快照、SMART 與系統排程）。"""
-        if self._host_health_path is None or not self._host_health_path.is_file():
-            return {
-                "available": False,
-                "message": (
-                    "尚未找到宿主機狀態快照檔 host_health.json；"
-                    "請確認 Debian 宿主機已啟用 nyx-host-health.timer（範本位於 deploy/nas/）。"
-                ),
-            }
-
-        try:
-            raw_text = await asyncio.to_thread(
-                self._host_health_path.read_text, encoding="utf-8"
-            )
-            data = json.loads(raw_text)
-        except Exception as exc:
-            return {"available": False, "error": f"讀取 host_health.json 失敗：{exc}"}
+        """唯讀取得宿主機健康快照（優先透過 Ops Bridge `GET /v1/host/health`，可回落本地 `host_health.json`）。"""
+        data: Any = None
+        bridge_error: str | None = None
+        if self._has_ops_bridge():
+            try:
+                data = await self._ops_bridge.host_health()
+            except Exception as exc:
+                bridge_error = str(exc)
+                data = None
 
         if not isinstance(data, dict):
-            return {"available": False, "error": "host_health.json 格式錯誤"}
+            if self._host_health_path is not None and self._host_health_path.is_file():
+                try:
+                    raw_text = await asyncio.to_thread(
+                        self._host_health_path.read_text, encoding="utf-8"
+                    )
+                    data = json.loads(raw_text)
+                except Exception as exc:
+                    return {"available": False, "error": f"讀取 host_health.json 失敗：{exc}"}
+            else:
+                if bridge_error:
+                    return {
+                        "available": False,
+                        "error": f"透過 Host Ops Bridge 讀取宿主機健康狀態失敗：{bridge_error}",
+                    }
+                return {
+                    "available": False,
+                    "message": (
+                        "尚未取得宿主機狀態快照；"
+                        "請確認 Debian 宿主機已啟用 nyx-ops-bridge.service（GET /v1/host/health）或提供 host_health.json。"
+                    ),
+                }
+
+        if not isinstance(data, dict):
+            return {"available": False, "error": "宿主機健康快照格式錯誤"}
 
         now_utc = self._clock()
         if now_utc.tzinfo is None:
@@ -493,7 +604,7 @@ class NASMonitorService:
             stale_minutes = round(max(0.0, (now_utc - gen_dt).total_seconds() / 60.0), 1)
             if stale_minutes > HOST_HEALTH_STALE_MINUTES:
                 alerts.append(
-                    f"宿主機狀態快照已超過 {int(stale_minutes)} 分鐘未更新（請檢查 nyx-host-health.timer）"
+                    f"宿主機狀態快照已超過 {int(stale_minutes)} 分鐘未更新（請檢查 nyx-ops-bridge.service）"
                 )
 
         # 2. 檢查 ZFS 陣列健康度與錯誤計數

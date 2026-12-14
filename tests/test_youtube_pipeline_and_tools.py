@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
 from collections.abc import AsyncIterator, Sequence
 from pathlib import Path
@@ -16,14 +17,19 @@ from nyx.characters import load_characters
 from nyx.config import Settings
 from nyx.core.chat_service import ChatService
 from nyx.core.youtube_pipeline import (
+    DEFAULT_TRANSLATION_BATCH_SIZE,
     GROQ_WHISPER_MODEL,
+    IMPLICIT_CACHE_MAX_PREFIX_TOKENS,
+    IMPLICIT_CACHE_MIN_PREFIX_TOKENS,
     CommandResult,
     SubtitleCue,
     YouTubeDailyQuotaGuard,
     YouTubePipelineService,
     check_auto_english_quality,
+    estimate_token_count,
     filter_whisper_hallucinations,
     format_srt,
+    parse_pipe_translation_reply,
     parse_srt,
     regroup_words_to_cues,
     sanitize_and_validate_cues,
@@ -37,16 +43,28 @@ from nyx.web.app import create_app
 
 
 class FakeTranslationLLMProvider(BaseLLMProvider):
-    """離線模擬背景翻譯＋滾動摘要 LLM，記錄每次呼叫的 system 與 user prompt。"""
+    """離線模擬背景翻譯＋摘要 LLM（支援 `id|譯文` 極簡行格式、三軌分流、並發觀察與漏行／越界注入）。"""
 
     def __init__(
         self,
         *,
         drop_id_once: int | None = None,
+        inject_out_of_range_id: int | None = None,
+        delay_seconds: float = 0.0,
+        service_tier: str = "standard",
     ) -> None:
         self.calls: list[dict[str, Any]] = []
         self._drop_id_once: int | None = drop_id_once
         self._dropped_done: bool = False
+        self._inject_out_of_range_id: int | None = inject_out_of_range_id
+        self._delay_seconds: float = delay_seconds
+        self._service_tier: str = service_tier
+        self._inflight: int = 0
+        self.max_concurrency_seen: int = 0
+
+    @property
+    def service_tier(self) -> str:
+        return self._service_tier
 
     @property
     def provider_name(self) -> str:
@@ -56,6 +74,28 @@ class FakeTranslationLLMProvider(BaseLLMProvider):
     def model_name(self) -> str:
         return "fake-flash-lite"
 
+    @staticmethod
+    def _extract_target_ids(user_text: str) -> list[int]:
+        # 優先從 `id|原文` 行解析
+        inline_ids: list[int] = []
+        for raw_line in user_text.splitlines():
+            line = raw_line.strip()
+            if "|" in line:
+                left = line.split("|", 1)[0].strip()
+                if left.isdigit():
+                    inline_ids.append(int(left))
+        if inline_ids:
+            return inline_ids
+
+        # 軌道 B：從「第 X～Y 句」或「第 X 句」解析
+        m_range = re.search(r"第\s*(\d+)\s*[～~-]\s*(\d+)\s*句", user_text)
+        if m_range:
+            return list(range(int(m_range.group(1)), int(m_range.group(2)) + 1))
+        m_single = re.search(r"第\s*(\d+)\s*句", user_text)
+        if m_single:
+            return [int(m_single.group(1))]
+        return []
+
     async def generate(
         self,
         messages: Sequence[ChatMessage],
@@ -63,52 +103,53 @@ class FakeTranslationLLMProvider(BaseLLMProvider):
         system_instruction: str | None = None,
         options: LLMGenerateOptions | None = None,
     ) -> str:
-        del options
-        user_text = messages[-1].text_content if messages else ""
-        # 解析送入的 JSON payload
-        json_start = user_text.find("{")
-        payload = json.loads(user_text[json_start:]) if json_start >= 0 else {}
-        self.calls.append(
-            {
-                "system": system_instruction or "",
-                "user": user_text,
-                "payload": payload,
-            }
-        )
+        self._inflight += 1
+        if self._inflight > self.max_concurrency_seen:
+            self.max_concurrency_seen = self._inflight
+        try:
+            if self._delay_seconds > 0:
+                await asyncio.sleep(self._delay_seconds)
+            user_text = messages[-1].text_content if messages else ""
+            sys_text = system_instruction or ""
+            self.calls.append(
+                {
+                    "system": sys_text,
+                    "user": user_text,
+                    "options": options,
+                }
+            )
 
-        lines = payload.get("lines") or []
-        prev_summary = str(payload.get("previous_summary") or "")
-        prev_keywords = list(payload.get("previous_keywords") or [])
+            # 軌道 C Pass 1：全局摘要＋譯名表抽取
+            if "請產出 SUMMARY、KEYWORDS 與 GLOSSARY" in user_text:
+                return (
+                    "SUMMARY: 全片結構化大意：深入解析 FastAPI、SQLite FTS5 與零轉碼 MKV 實作。\n"
+                    "KEYWORDS: FastAPI, SQLite FTS5, Groq Whisper\n"
+                    "GLOSSARY: FastAPI=FastAPI；FTS5=全文檢索索引；語氣保持自然口語。"
+                )
 
-        translations: dict[str, str] = {}
-        for item in lines:
-            cid = int(item["id"])
-            if (
-                self._drop_id_once is not None
-                and not self._dropped_done
-                and cid == self._drop_id_once
-                and len(lines) > 1
-            ):
-                self._dropped_done = True
-                continue
-            translations[str(cid)] = f"繁中翻譯第{cid}句內容。"
+            target_ids = self._extract_target_ids(user_text)
+            out_lines: list[str] = []
+            if "輸出全片 SUMMARY" in user_text:
+                out_lines.append("SUMMARY: 全片結構化大意：深入解析影片核心主題與實作重點。")
+                out_lines.append("KEYWORDS: 核心主題, 專有名詞A, 專有名詞B")
 
-        batch_tag = str(payload.get("batch") or "1/1")
-        next_summary = (
-            f"{prev_summary}｜批次{batch_tag}補充核心觀點與架構細節。"
-            if prev_summary
-            else f"批次{batch_tag}結構化大意：介紹影片核心主題與關鍵實作原則。"
-        )
-        next_keywords = list(dict.fromkeys([*prev_keywords, f"專有名詞{len(self.calls)}"]))
+            for cid in target_ids:
+                if (
+                    self._drop_id_once is not None
+                    and not self._dropped_done
+                    and cid == self._drop_id_once
+                    and len(target_ids) > 1
+                ):
+                    self._dropped_done = True
+                    continue
+                out_lines.append(f"{cid}|繁中翻譯第{cid}句內容。")
 
-        return json.dumps(
-            {
-                "translations": translations,
-                "running_summary": next_summary,
-                "keywords": next_keywords,
-            },
-            ensure_ascii=False,
-        )
+            if self._inject_out_of_range_id is not None and len(target_ids) > 1:
+                out_lines.append(f"{self._inject_out_of_range_id}|這是越界多吐的干擾句。")
+
+            return "\n".join(out_lines)
+        finally:
+            self._inflight -= 1
 
     async def stream(
         self,
@@ -634,6 +675,7 @@ async def test_hallucination_filter_missing_line_retry_and_rolling_summary(tmp_p
             manual_srt=_make_sample_srt(srt_lines),
         )
         # 每批 2 句（共 2 批），且第 1 批故意漏掉 id=2 以測試單句降級重試
+        # 本測試全文較短（< 4,500 tokens），會走軌道 C：Pass 1 全局抽取大意與譯名表 + Pass 2 並發翻譯（含單句重試）
         fake_llm = FakeTranslationLLMProvider(drop_id_once=2)
         svc = YouTubePipelineService(
             external_store=ext_store,
@@ -645,25 +687,23 @@ async def test_hallucination_filter_missing_line_retry_and_rolling_summary(tmp_p
         )
         res = await svc.process_video("https://www.youtube.com/watch?v=roll1", download_video=True)
         assert res.cue_count == 4
-        # 總呼叫應為：批次 1（漏 id=2）+ 單句重試 id=2 + 批次 2 = 3 次（0 額外摘要呼叫）
-        assert len(fake_llm.calls) == 3
-        # System Prompt 注入影片標題與簡介，且送入 payload 不含時間軸
+        # 總呼叫應為：Pass 1 全局抽取（1）+ Pass 2 兩批（2）+ 單句重試 id=2（1）= 4 次
+        assert len(fake_llm.calls) == 4
+        # System Prompt 注入影片標題與簡介，且送入 user 不含時間軸
         assert "Rolling Summary Demo" in fake_llm.calls[0]["system"]
         assert "SQLite FTS5" in fake_llm.calls[0]["system"]
         assert "-->" not in fake_llm.calls[0]["user"]
+        # Pass 2 的 system prompt 帶有 Pass 1 抽出的譯名表與大意
+        pass2_calls = [c for c in fake_llm.calls if "專有名詞譯名表與語氣設定" in c["system"]]
+        assert len(pass2_calls) == 3
 
-        # 第 2 批次（calls[2]）必須收到上一批累積的 previous_summary 與 previous_keywords
-        batch2_payload = fake_llm.calls[2]["payload"]
-        assert "批次1/2" in batch2_payload["previous_summary"]
-        assert len(batch2_payload["previous_keywords"]) >= 1
-
-        # 驗證最後一批滾動摘要已直接寫入 ExternalKnowledgeStore（knowledge_notes）
+        # 驗證最終大意已直接寫入 ExternalKnowledgeStore（knowledge_notes）
         assert res.note_id is not None
         saved_note = await ext_store.get_knowledge_note(res.note_id)
         assert saved_note is not None
         assert saved_note.source_type == "youtube"
         assert "Rolling Summary Demo" in saved_note.topic
-        assert "批次2/2" in saved_note.summary
+        assert "全片結構化大意" in saved_note.summary
         assert "Rolling Summary Demo.mkv" in saved_note.summary
     finally:
         await db.close()
@@ -845,8 +885,12 @@ def test_ws_chat_receives_youtube_job_update_event(
     fake_main = FakeChatToolProvider(
         tool_call=ToolCall(
             id="call_ws_yt",
-            name="queue_youtube_video",
-            arguments={"url": "https://www.youtube.com/watch?v=ws1", "download_video": False},
+            name="youtube_task",
+            arguments={
+                "action": "queue",
+                "url": "https://www.youtube.com/watch?v=ws1",
+                "download_video": False,
+            },
         ),
         final_reply="[EMO:happy] 好喔，我已經幫你排進背景下載跟翻譯了，好了會再通知你！",
     )
@@ -959,44 +1003,90 @@ async def test_default_groq_transcribe_sends_whisper_v3_and_word_segment_granula
         await db.close()
 
 
-def test_word_level_regrouping_gaps_punctuation_max_gap_missing_words_and_overlap() -> None:
-    """驗證字級時間軸重組器五大核心情境：max-gap 硬切分、0.30/0.55s 停頓、標點切分、漏詞補回與重疊修剪。"""
-    # 1. 無標點超長日文句（26 字）-> 強制於區間內最大字間停頓點（max gap = 0.25s）切開
-    long_no_punct_words = [
-        {"word": "今日は", "start": 0.0, "end": 0.4},
-        {"word": "デスクツアーの", "start": 0.45, "end": 1.1},
-        {"word": "作業環境を", "start": 1.15, "end": 1.8},  # 累計 15 字
-        # 此處有最大字間停頓 0.25s（小於 0.30s 軟門檻，但觸發 22 字硬上限時應選此點切開）
-        {"word": "全部まとめて", "start": 2.05, "end": 2.7},
-        {"word": "紹介していきます", "start": 2.75, "end": 3.5},
+def test_segment_semantic_priority_word_boundary_clamping_and_safe_splits() -> None:
+    """驗證 segments 語意優先＋words 頭尾時間校準、安全切點拆分與絕不硬切完整詞彙（如「硬碟」）。"""
+    # 1. 一般長度 segment（<= 32 字且 <= 5.5s）：保留語意不亂拆，並以 words 首尾時間消除靜音提早出字
+    seg_normal = [
+        {"start": 0.0, "end": 4.2, "text": "這台水冷NAS總共裝了十四顆硬碟來做備份"},
     ]
-    cues_max_gap = regroup_words_to_cues(long_no_punct_words)
-    assert len(cues_max_gap) == 2
-    assert cues_max_gap[0].text == "今日はデスクツアーの作業環境を"
-    assert cues_max_gap[1].text == "全部まとめて紹介していきます"
-    assert cues_max_gap[0].start_seconds == pytest.approx(0.0)
-    assert cues_max_gap[0].end_seconds == pytest.approx(1.8)
-    assert cues_max_gap[1].start_seconds == pytest.approx(2.05)
+    words_normal = [
+        {"word": "這台", "start": 0.65, "end": 1.0},
+        {"word": "水冷NAS", "start": 1.02, "end": 1.6},
+        {"word": "總共裝了", "start": 1.65, "end": 2.1},
+        {"word": "十四顆", "start": 2.15, "end": 2.5},
+        {"word": "硬", "start": 2.52, "end": 2.68},
+        {"word": "碟", "start": 2.70, "end": 2.88},
+        {"word": "來做備份", "start": 2.90, "end": 3.55},
+    ]
+    cues_normal = regroup_words_to_cues(words_normal, seg_normal)
+    assert len(cues_normal) == 1
+    assert cues_normal[0].text == "這台水冷NAS總共裝了十四顆硬碟來做備份"
+    assert "硬碟" in cues_normal[0].text
+    # 頭尾時間精準鉗制在首字 0.65s 與尾字 3.55s（消除原本 0.0s～0.65s 的靜音）
+    assert cues_normal[0].start_seconds == pytest.approx(0.65)
+    assert cues_normal[0].end_seconds == pytest.approx(3.55)
 
-    # 2. 0.55s 無條件停頓切分 + 0.30s 達 10 字停頓切分 + 句末標點立即斷句
-    mixed_words = [
-        {"word": "はい", "start": 0.0, "end": 0.2},
-        # 間隔 0.60s >= 0.55s -> 即使只有 2 字也無條件斷句
-        {"word": "ここから", "start": 0.8, "end": 1.2},
-        {"word": "新しい機材を", "start": 1.25, "end": 1.8},  # 累計 10 字
-        # 間隔 0.35s >= 0.30s 且已達 10 字 -> 斷句
-        {"word": "見せます。", "start": 2.15, "end": 2.6},  # 句末標點 -> 立即斷句
-        {"word": "次はこちらです", "start": 2.65, "end": 3.2},
+    # 2. 無標點且無 >= 0.50s 停頓的超長 segment（> 32 字）：嚴禁硬切，必須完整保留「硬碟」等詞彙
+    long_no_punct_text = "這台自己組裝的水冷主機裡面總共塞了十四顆大容量硬碟而且全部接上高速陣列卡跑滿頻寬完全不會降速"
+    assert len(long_no_punct_text) > 32
+    seg_long_no_punct = [{"start": 1.0, "end": 7.2, "text": long_no_punct_text}]
+    words_long_no_punct = [
+        {"word": ch, "start": 1.2 + i * 0.12, "end": 1.2 + i * 0.12 + 0.10}
+        for i, ch in enumerate(long_no_punct_text)
     ]
-    cues_mixed = regroup_words_to_cues(mixed_words)
-    assert [c.text for c in cues_mixed] == [
-        "はい",
-        "ここから新しい機材を",
-        "見せます。",
-        "次はこちらです",
-    ]
+    cues_no_hard_split = regroup_words_to_cues(words_long_no_punct, seg_long_no_punct)
+    assert len(cues_no_hard_split) == 1
+    assert cues_no_hard_split[0].text == long_no_punct_text
+    assert "硬碟" in cues_no_hard_split[0].text
+    assert cues_no_hard_split[0].start_seconds == pytest.approx(1.2)
+    assert cues_no_hard_split[0].end_seconds == pytest.approx(words_long_no_punct[-1]["end"])
 
-    # 3. words 局部缺漏時，由 segments 交叉檢查自動補回防漏字
+    # 3. 超長 segment 含句末標點或 >= 0.50s 停頓 -> 於安全切點正確拆分並校準各段頭尾時間
+    seg_long_pause = [
+        {
+            "start": 10.0,
+            "end": 18.0,
+            "text": "我們先把這十四顆硬碟裝進水冷機殼裡面 接著測試連續讀寫速度與溫度表現",
+        }
+    ]
+    words_long_pause = [
+        {"word": "我們先把", "start": 10.4, "end": 11.2},
+        {"word": "這十四顆", "start": 11.25, "end": 12.1},
+        {"word": "硬碟裝進", "start": 12.12, "end": 12.9},
+        {"word": "水冷機殼裡面", "start": 12.95, "end": 13.8},
+        # 此處有 0.60s 真實停頓（>= 0.50s 安全切點）
+        {"word": "接著測試", "start": 14.4, "end": 15.1},
+        {"word": "連續讀寫速度", "start": 15.15, "end": 16.0},
+        {"word": "與溫度表現", "start": 16.05, "end": 17.2},
+    ]
+    cues_pause_split = regroup_words_to_cues(words_long_pause, seg_long_pause)
+    assert len(cues_pause_split) == 2
+    assert cues_pause_split[0].text == "我們先把這十四顆硬碟裝進水冷機殼裡面"
+    assert cues_pause_split[0].start_seconds == pytest.approx(10.4)
+    assert cues_pause_split[0].end_seconds == pytest.approx(13.8)
+    assert cues_pause_split[1].text == "接著測試連續讀寫速度與溫度表現"
+    assert cues_pause_split[1].start_seconds == pytest.approx(14.4)
+    assert cues_pause_split[1].end_seconds == pytest.approx(17.2)
+
+    # 4. 超長 segment 含逗號且左右皆 >= 6 字 -> 於逗號處安全拆分；若逗號一側 < 6 字則不在該處切
+    seg_long_comma = [
+        {
+            "start": 20.0,
+            "end": 27.0,
+            "text": "首先，這台水冷NAS裝了十四顆硬碟，整體散熱表現非常穩定而且幾乎聽不到風扇噪音",
+        }
+    ]
+    words_long_comma = [
+        {"word": "首先，", "start": 20.2, "end": 20.6},  # 左側僅 3 字 < 6 -> 不可於此逗號切
+        {"word": "這台水冷NAS裝了十四顆硬碟，", "start": 20.65, "end": 23.2},  # 左右皆 >= 6 字 -> 安全切點
+        {"word": "整體散熱表現非常穩定而且幾乎聽不到風扇噪音", "start": 23.25, "end": 26.5},
+    ]
+    cues_comma_split = regroup_words_to_cues(words_long_comma, seg_long_comma)
+    assert len(cues_comma_split) == 2
+    assert cues_comma_split[0].text == "首先，這台水冷NAS裝了十四顆硬碟，"
+    assert cues_comma_split[1].text == "整體散熱表現非常穩定而且幾乎聽不到風扇噪音"
+
+    # 5. words 局部缺漏時，segments 仍完整保留不漏字並正確加上 time_offset
     partial_words = [
         {"word": "後半の", "start": 5.0, "end": 5.4},
         {"word": "まとめです。", "start": 5.45, "end": 6.0},
@@ -1016,11 +1106,11 @@ def test_word_level_regrouping_gaps_punctuation_max_gap_missing_words_and_overla
     assert cues_recovered[1].text == "後半のまとめです。"
     assert cues_recovered[1].start_seconds == pytest.approx(15.0)
 
-    # 4. 重疊時間軸修剪：prev.end > next.start 時自動修剪為 next.start - 0.05s
+    # 6. 重疊時間軸修剪：prev.end > next.start 時自動修剪為 next.start - 0.05s
     overlapping = [
         SubtitleCue(index=1, start_seconds=1.0, end_seconds=3.5, text="第一句字幕"),
         SubtitleCue(index=2, start_seconds=3.0, end_seconds=5.0, text="第二句字幕"),
-        SubtitleCue(index=3, start_seconds=5.2, end_seconds=5.2, text="   "),  # 空白行應移除
+        SubtitleCue(index=3, start_seconds=5.2, end_seconds=5.2, text="   "),
     ]
     sanitized = sanitize_and_validate_cues(overlapping)
     assert len(sanitized) == 2
@@ -1028,8 +1118,10 @@ def test_word_level_regrouping_gaps_punctuation_max_gap_missing_words_and_overla
     assert sanitized[0].start_seconds < sanitized[0].end_seconds < sanitized[1].start_seconds < sanitized[1].end_seconds
 
 
-def test_post_translation_long_cue_proportional_splitting_and_srt_health_check() -> None:
-    """驗證翻譯後超過 28 字的長譯文自動於中點附近標點按比例拆成兩條不重疊字幕。"""
+def test_post_translation_long_cue_proportional_splitting_and_no_hard_word_break() -> None:
+    """驗證翻譯後超過 28 字：有標點時按比例拆分；無標點無空白時嚴禁硬切，完整保留「硬碟」等連續詞。"""
+    no_punct_long = "這台自己動手組裝的水冷主機裡面總共安裝了十四顆企業級大容量硬碟來做異地備份與影音串流"
+    assert len(no_punct_long) > 28
     long_translated = [
         SubtitleCue(
             index=1,
@@ -1040,19 +1132,196 @@ def test_post_translation_long_cue_proportional_splitting_and_srt_health_check()
         SubtitleCue(
             index=2,
             start_seconds=16.5,
-            end_seconds=18.5,
+            end_seconds=21.5,
+            text=no_punct_long,
+        ),
+        SubtitleCue(
+            index=3,
+            start_seconds=22.0,
+            end_seconds=24.0,
             text="接下來看看收音麥克風。",
         ),
     ]
     split_cues = split_long_translated_cues(long_translated, max_chars=28)
-    assert len(split_cues) == 3
-    # 每條皆 <= 28 字，且時間軸單調遞增不重疊、start < end
+    # 第 1 條有逗號 -> 拆成 2 條；第 2 條無標點無空白 -> 嚴禁硬切保留 1 條；第 3 條短句 -> 1 條；共 4 條
+    assert len(split_cues) == 4
+    assert split_cues[0].text.endswith("，")
+    assert len(split_cues[0].text) <= 28
+    assert len(split_cues[1].text) <= 28
+    assert split_cues[0].start_seconds == pytest.approx(10.0)
+    assert split_cues[1].end_seconds == pytest.approx(16.0)
+    # 驗證無標點長句未被劈開，「硬碟」保持完整
+    assert split_cues[2].text == no_punct_long
+    assert "硬碟" in split_cues[2].text
+    assert split_cues[3].text == "接下來看看收音麥克風。"
     for idx, cue in enumerate(split_cues):
-        assert len(cue.text) <= 28
         assert cue.start_seconds < cue.end_seconds
         if idx > 0:
             assert split_cues[idx - 1].end_seconds <= cue.start_seconds
-    assert split_cues[0].text.endswith("，")
-    assert split_cues[0].start_seconds == pytest.approx(10.0)
-    assert split_cues[1].end_seconds == pytest.approx(16.0)
-    assert split_cues[2].text == "接下來看看收音麥克風。"
+
+
+def test_parse_pipe_translation_reply_split_once_and_strict_id_filtering() -> None:
+    """驗證強制 split('|', 1) 保留譯文內建豎線、嚴格過濾越界 ID，並正確解析 SUMMARY/KEYWORDS/GLOSSARY。"""
+    raw = (
+        "SUMMARY: 介紹水冷 NAS 與硬碟陣列實測結果。\n"
+        "KEYWORDS: 水冷NAS, ZFS, 硬碟\n"
+        "10|這段譯文裡面包含 | 豎線符號 | 不應被截斷\n"
+        "11|第二句正常譯文\n"
+        "99|越界編號應被嚴格忽略\n"
+    )
+    translations, summary, keywords, _ = parse_pipe_translation_reply(
+        raw,
+        expected_ids=[10, 11],
+    )
+    assert set(translations.keys()) == {10, 11}
+    assert translations[10] == "這段譯文裡面包含 | 豎線符號 | 不應被截斷"
+    assert translations[11] == "第二句正常譯文"
+    assert 99 not in translations
+    assert "水冷 NAS" in summary
+    assert keywords == ["水冷NAS", "ZFS", "硬碟"]
+
+
+@pytest.mark.asyncio
+async def test_three_track_translation_routing_implicit_cache_prefix_anchors_and_bounds(
+    tmp_path: Path,
+) -> None:
+    """驗證三軌分流：軌道 A 短片直出、軌道 B（4,500~15,000 tokens）byte-for-byte 前綴一致與並發錨點、軌道 C 超長上限退路。"""
+    assert DEFAULT_TRANSLATION_BATCH_SIZE == 90
+    assert IMPLICIT_CACHE_MIN_PREFIX_TOKENS == 4500
+    assert IMPLICIT_CACHE_MAX_PREFIX_TOKENS == 15000
+
+    db = Database(tmp_path / "nyx_tracks.db")
+    await db.connect()
+    try:
+        ext_store = ExternalKnowledgeStore(db)
+
+        # --- 1. 軌道 A：短片（<= batch_size）單次直出翻譯＋大意 ---
+        short_srt = _make_sample_srt(["Short intro line.", "Short outro line."])
+        _, runner_a = _build_mock_command_runner(
+            video_info={
+                "id": "track_a",
+                "title": "Short Clip Track A",
+                "description": "Quick clip.",
+                "upload_date": "20260401",
+                "language": "en",
+                "subtitles": {"en": [{"ext": "vtt"}]},
+                "automatic_captions": {},
+            },
+            manual_srt=short_srt,
+        )
+        llm_a = FakeTranslationLLMProvider()
+        svc_a = YouTubePipelineService(
+            external_store=ext_store,
+            bg_provider=llm_a,
+            output_dir=tmp_path / "out_a",
+            temp_root=tmp_path / "tmp_a",
+            command_runner=runner_a,
+            batch_size=90,
+        )
+        res_a = await svc_a.process_video("https://www.youtube.com/watch?v=track_a", download_video=False)
+        assert res_a.cue_count == 2
+        assert len(llm_a.calls) == 1
+        assert "1|Short intro line." in llm_a.calls[0]["user"]
+        assert "全片結構化大意" in res_a.summary
+
+        # --- 2. 軌道 B：標準 10~20 分鐘片（4,500 <= est_tokens <= 15,000）隱式快取兩波並發 ---
+        # 建立 360 句日文（約 ~5,500 tokens，每批 90 句共 4 批：Wave 1 預熱 1 批 + Wave 2 並發 3 批）
+        jp_lines = [
+            f"第{i}番目：今日は十四枚のハードディスクを搭載した水冷サーバーの性能を詳しく検証します。"
+            for i in range(1, 361)
+        ]
+        assert 4500 <= estimate_token_count("\n".join(f"{i}|{t}" for i, t in enumerate(jp_lines, 1))) <= 15000
+
+        _, runner_b = _build_mock_command_runner(
+            video_info={
+                "id": "track_b",
+                "title": "20-Min Implicit Cache Video",
+                "description": "Water-cooled NAS build.",
+                "upload_date": "20260401",
+                "language": "ja",
+                "subtitles": {"ja": [{"ext": "vtt"}]},
+                "automatic_captions": {},
+            },
+            manual_srt=_make_sample_srt(jp_lines),
+        )
+        # 故意於 Wave 2 注入越界 ID 9999（應被嚴格過濾）並漏掉 id=120 驗證重試也共用同前綴
+        llm_b = FakeTranslationLLMProvider(
+            drop_id_once=120,
+            inject_out_of_range_id=9999,
+            delay_seconds=0.03,
+        )
+        svc_b = YouTubePipelineService(
+            external_store=ext_store,
+            bg_provider=llm_b,
+            output_dir=tmp_path / "out_b",
+            temp_root=tmp_path / "tmp_b",
+            command_runner=runner_b,
+            batch_size=90,
+            translation_concurrency=4,
+        )
+        res_b = await svc_b.process_video("https://www.youtube.com/watch?v=track_b", download_video=False)
+        assert res_b.cue_count == 360
+        # 呼叫次數：Wave 1 (1) + Wave 2 (3) + 單句重試 id=120 (1) = 5 次（0 額外摘要 Pass）
+        assert len(llm_b.calls) == 5
+        # 驗證 Wave 2 確實有並發執行
+        assert llm_b.max_concurrency_seen >= 2
+
+        # 驗證所有呼叫（Wave 1、Wave 2、單句重試）的 system_instruction 與 options 100% byte-for-byte 一致
+        base_system = llm_b.calls[0]["system"]
+        base_options = llm_b.calls[0]["options"]
+        assert "【完整影片逐字稿】" in base_system
+        assert "1|第1番目：" in base_system
+        assert "360|第360番目：" in base_system
+        for call in llm_b.calls[1:]:
+            assert call["system"] == base_system
+            assert call["options"] == base_options
+
+        # 驗證僅 Wave 1 要求摘要；Wave 2 user prompt 帶首尾 15 字錨點且不要求摘要
+        assert "輸出全片 SUMMARY" in llm_b.calls[0]["user"]
+        wave2_batch_calls = [c for c in llm_b.calls[1:] if "91～180" in c["user"]]
+        assert len(wave2_batch_calls) == 1
+        w2_user = wave2_batch_calls[0]["user"]
+        assert "不要輸出摘要" in w2_user
+        assert "起點錨點 id=91：「第91番目：今日は十四枚のハー」" in w2_user
+        assert "終點錨點 id=180：「第180番目：今日は十四枚のハ」" in w2_user
+
+        # --- 3. 軌道 C（超過 15,000 tokens 上限）：自動退回兩階段並發避免 Miss 反虧 ---
+        llm_c_over = FakeTranslationLLMProvider()
+        svc_c_over = YouTubePipelineService(
+            external_store=ext_store,
+            bg_provider=llm_c_over,
+            output_dir=tmp_path / "out_c",
+            temp_root=tmp_path / "tmp_c",
+            command_runner=runner_b,
+            batch_size=90,
+            cache_min_tokens=4500,
+            cache_max_tokens=5000,  # 刻意設上限低於 ~5,500 tokens，驗證超限自動走軌道 C
+        )
+        res_c = await svc_c_over.process_video("https://www.youtube.com/watch?v=track_b", download_video=False)
+        assert res_c.cue_count == 360
+        # 軌道 C：Pass 1 (1) + Pass 2 四批並發 (4) = 5 次，且 Pass 2 system 不含完整逐字稿
+        assert len(llm_c_over.calls) == 5
+        assert "請產出 SUMMARY、KEYWORDS 與 GLOSSARY" in llm_c_over.calls[0]["user"]
+        for call in llm_c_over.calls[1:]:
+            assert "【完整影片逐字稿】" not in call["system"]
+            assert "專有名詞譯名表與語氣設定" in call["system"]
+
+        # --- 4. 軌道 C（service_tier="flex" 保護）：Flex 層不支援隱式快取，即使在 4,500~15,000 tokens 內也強制走軌道 C ---
+        llm_flex = FakeTranslationLLMProvider(service_tier="flex")
+        svc_flex = YouTubePipelineService(
+            external_store=ext_store,
+            bg_provider=llm_flex,
+            output_dir=tmp_path / "out_flex",
+            temp_root=tmp_path / "tmp_flex",
+            command_runner=runner_b,
+            batch_size=90,
+        )
+        res_flex = await svc_flex.process_video("https://www.youtube.com/watch?v=track_b", download_video=False)
+        assert res_flex.cue_count == 360
+        assert len(llm_flex.calls) == 5
+        assert "請產出 SUMMARY、KEYWORDS 與 GLOSSARY" in llm_flex.calls[0]["user"]
+        for call in llm_flex.calls[1:]:
+            assert "【完整影片逐字稿】" not in call["system"]
+            assert "專有名詞譯名表與語氣設定" in call["system"]
+    finally:
+        await db.close()

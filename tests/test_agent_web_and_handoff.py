@@ -1,8 +1,8 @@
 """AgentHost Web REST API、WebSocket、日常角色交接與防 OOC 工具整合測試。
 
 涵蓋驗證項目：
-1. 設定檔與機密安全：`agent_db_path` / `agent_bridge_url` / `agent_allowed_cwds` / `agent_workspace_idle_minutes`
-   與 `agent_bridge_token`（僅從 `.env.secrets` 載入、`repr=False`，且 `.env.example` 絕不含任何金鑰欄位）。
+1. 設定檔與機密安全：`agent_db_path` / `agent_allowed_cwds` / `enable_dual_engine_runners`
+   與 `ops_bridge_token`（僅從 `.env.secrets` 載入、`repr=False`，且 `.env.example` 絕不含任何金鑰欄位或舊 Herdr 欄位）。
 2. 日常角色邊界工具（`src/nyx/tools/agent_tools.py`）：
    - `handoff_to_agent_project` 與 `get_agent_projects_summary` 皆為 `ephemeral=True`。
    - `get_agent_projects_summary` 為 `risk_level="read_only"`，最多回傳 5 筆、嚴格白名單 5 欄位，附上防 OOC 提醒，
@@ -14,7 +14,7 @@
    `/api/agent/projects/{id}/messages`（GET）、`/api/agent/jobs/{id}/decision`（POST）、
    `/api/agent/jobs/{id}/cancel`（POST）、`/api/agent/notes`（GET/POST/PATCH/DELETE）。
 4. 規格書第 6.2 節 `WS /ws/agent/{project_id}`：串流 `chunk`、`job_update`、`approval_request`、`done`、
-   高風險預審核准與 `blocked` 補句透傳、任務取消與無效項目拒絕連線。
+   高風險預審核准、任務取消與無效項目拒絕連線。
 5. 前端 `static/index.html` 升級為 Agent 項目聊天室且 100% 保留既有日常／無痕／Live2D／TTS 元件。
 """
 
@@ -25,11 +25,12 @@ from collections.abc import AsyncIterator, Sequence
 from pathlib import Path
 from typing import Any
 
-import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from nyx.agent import AgentHost, HerdrBridgeClient
+from nyx.agent import AgentHost
+from nyx.agent.routing_policy import ThreeTierRouter, load_routing_policy
+from nyx.agent.runners import AgyCliRunner, DualEngineDispatcher, EngineRunResult, OpsPiRunner
 from nyx.config import Settings
 from nyx.llm import BaseLLMProvider, ChatMessage, LLMGenerateOptions, StreamEvent, ToolCall
 from nyx.tools.agent_tools import ANTI_OOC_REMINDER, create_agent_boundary_tools
@@ -98,112 +99,40 @@ class _ScriptedLLMProvider(BaseLLMProvider):
             yield ev
 
 
-def _build_mock_bridge_client() -> tuple[HerdrBridgeClient, dict[str, Any]]:
-    """使用 httpx.MockTransport 建立完全離線的可觀測 Herdr Bridge 客戶端。"""
+def _build_mock_dual_engine() -> tuple[DualEngineDispatcher, dict[str, Any]]:
+    """建立完全離線的可觀測雙引擎調度器。"""
     state: dict[str, Any] = {
-        "ws_seq": 0,
-        "pane_seq": 0,
-        "closed_workspaces": [],
         "dispatched": [],
-        "responses": [],
-        "cancelled_panes": [],
-        "pane_statuses": {},
     }
 
-    def _handler(request: httpx.Request) -> httpx.Response:
-        path = request.url.path
-        method = request.method.upper()
-
-        if method == "GET" and path == "/health":
-            return httpx.Response(
-                200,
-                json={
-                    "ok": True,
-                    "herdr_version": "0.9.1-mock",
-                    "herdr_alive": True,
-                    "supported_engines": ["codex", "pi"],
-                },
+    class _MockPiRunner(OpsPiRunner):
+        async def run(self, prompt: str, *, cwd: Path | str, **kwargs: Any) -> EngineRunResult:
+            state["dispatched"].append({"engine": "pi", "prompt": prompt, "cwd": str(cwd)})
+            return EngineRunResult(
+                engine="pi",
+                ok=True,
+                summary_3lines="Pi 引擎執行完成。",
+                raw_output="tests passed",
+                exit_code=0,
             )
 
-        if method == "POST" and path == "/workspaces/ensure":
-            body = json.loads(request.content.decode("utf-8"))
-            existing = body.get("existing_workspace_id")
-            if existing:
-                return httpx.Response(
-                    200,
-                    json={"workspace_id": existing, "reused": True, "cwd": body.get("cwd", "")},
-                )
-            state["ws_seq"] += 1
-            ws_id = f"ws_mock_{state['ws_seq']}"
-            return httpx.Response(
-                200,
-                json={"workspace_id": ws_id, "reused": False, "cwd": body.get("cwd", "")},
+    class _MockAgyRunner(AgyCliRunner):
+        async def run(self, prompt: str, *, cwd: Path | str, **kwargs: Any) -> EngineRunResult:
+            state["dispatched"].append({"engine": "agy", "prompt": prompt, "cwd": str(cwd)})
+            return EngineRunResult(
+                engine="agy",
+                ok=True,
+                summary_3lines="AGY 引擎執行完成。",
+                raw_output="AGY done",
+                exit_code=0,
             )
 
-        if method == "DELETE" and path.startswith("/workspaces/"):
-            ws_id = path.split("/")[-1]
-            state["closed_workspaces"].append(ws_id)
-            return httpx.Response(200, json={"closed": True})
-
-        if method == "POST" and path == "/panes/dispatch":
-            body = json.loads(request.content.decode("utf-8"))
-            state["pane_seq"] += 1
-            pane_id = body.get("pane_id") or f"pane_mock_{state['pane_seq']}"
-            state["dispatched"].append(body)
-            state["pane_statuses"][pane_id] = "working"
-            return httpx.Response(
-                200,
-                json={
-                    "pane_id": pane_id,
-                    "engine": body.get("engine", "codex"),
-                    "status": "working",
-                },
-            )
-
-        if method == "GET" and path.startswith("/panes/") and path.endswith("/status"):
-            pane_id = path.split("/")[2]
-            pane_status = state["pane_statuses"].get(pane_id, "working")
-            return httpx.Response(
-                200,
-                json={
-                    "pane_id": pane_id,
-                    "status": pane_status,
-                    "tail_text": "tests running...",
-                    "updated_at": "2026-12-04T00:00:00+00:00",
-                },
-            )
-
-        if method == "POST" and path.startswith("/panes/") and path.endswith("/respond"):
-            pane_id = path.split("/")[2]
-            body = json.loads(request.content.decode("utf-8"))
-            state["responses"].append({"pane_id": pane_id, **body})
-            state["pane_statuses"][pane_id] = "working"
-            return httpx.Response(200, json={"accepted": True, "status": "working"})
-
-        if method == "POST" and path.startswith("/panes/") and path.endswith("/cancel"):
-            pane_id = path.split("/")[2]
-            state["cancelled_panes"].append(pane_id)
-            state["pane_statuses"][pane_id] = "idle"
-            return httpx.Response(200, json={"cancelled": True})
-
-        if method == "GET" and path == "/files/project-docs":
-            return httpx.Response(
-                200,
-                json={"agents_md": "# AGENTS\n繁體中文", "progress_md": "# PROGRESS"},
-            )
-
-        return httpx.Response(404, json={"detail": f"mock route not found: {method} {path}"})
-
-    async_client = httpx.AsyncClient(
-        base_url="http://127.0.0.1:18765",
-        transport=httpx.MockTransport(_handler),
+    dispatcher = DualEngineDispatcher(
+        router=ThreeTierRouter(load_routing_policy()),
+        pi_runner=_MockPiRunner(),
+        agy_runner=_MockAgyRunner(),
     )
-    bridge = HerdrBridgeClient(
-        base_url="http://127.0.0.1:18765",
-        token="mock-test-token-not-real",
-        client=async_client,
-    )
-    return bridge, state
+    return dispatcher, state
 
 
 # =============================================================================
@@ -215,13 +144,12 @@ def test_agent_config_defaults_and_secret_isolation(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """驗證 AgentHost 設定欄位預設值、repr=False 隱蔽，以及 .env.example 絕不含金鑰欄位。"""
+    """驗證 AgentHost 設定欄位預設值、repr=False 隱蔽，以及 .env.example 絕不含金鑰或舊 Herdr 欄位。"""
     for var in (
         "AGENT_DB_PATH",
-        "AGENT_BRIDGE_URL",
-        "AGENT_BRIDGE_TOKEN",
         "AGENT_ALLOWED_CWDS",
-        "AGENT_WORKSPACE_IDLE_MINUTES",
+        "ENABLE_DUAL_ENGINE_RUNNERS",
+        "OPS_BRIDGE_TOKEN",
     ):
         monkeypatch.delenv(var, raising=False)
 
@@ -229,41 +157,40 @@ def test_agent_config_defaults_and_secret_isolation(
     secrets_file = tmp_path / ".env.secrets"
     env_file.write_text(
         "AGENT_DB_PATH=data/custom_agent.db\n"
-        "AGENT_BRIDGE_URL=http://127.0.0.1:18765\n"
-        "AGENT_ALLOWED_CWDS=/srv/docker/compose/nyx, /home/nyxuser/projects\n"
-        "AGENT_WORKSPACE_IDLE_MINUTES=45\n"
-        "AGENT_BRIDGE_TOKEN=wrong-env-token\n",
+        "AGENT_ALLOWED_CWDS=/srv/docker/compose/nyx, /home/example/projects\n"
+        "ENABLE_DUAL_ENGINE_RUNNERS=true\n"
+        "OPS_BRIDGE_TOKEN=wrong-env-token\n",
         encoding="utf-8",
     )
     secrets_file.write_text(
-        "AGENT_BRIDGE_TOKEN=secret-from-secrets-file\n",
+        "OPS_BRIDGE_TOKEN=secret-from-secrets-file\n",
         encoding="utf-8",
     )
 
     loaded = Settings(_env_file=(env_file, secrets_file), project_root=tmp_path)
     assert loaded.resolved_agent_db_path == (tmp_path / "data" / "custom_agent.db").resolve()
-    assert loaded.agent_bridge_url == "http://127.0.0.1:18765"
     assert loaded.parsed_agent_allowed_cwds == [
         "/srv/docker/compose/nyx",
-        "/home/nyxuser/projects",
+        "/home/example/projects",
     ]
-    assert loaded.agent_workspace_idle_minutes == 45
-    assert loaded.agent_bridge_token == "secret-from-secrets-file"
+    assert loaded.enable_dual_engine_runners is True
+    assert loaded.ops_bridge_token == "secret-from-secrets-file"
     # 機密欄位必須設為 repr=False，絕不可出現在 repr() 中
     assert "secret-from-secrets-file" not in repr(loaded)
 
     # 驗證預設值
     defaults = Settings(_env_file=None, project_root=tmp_path)
     assert defaults.resolved_agent_db_path == (tmp_path / "data" / "agent.db").resolve()
-    assert defaults.agent_workspace_idle_minutes == 60
-    assert defaults.agent_bridge_token == ""
+    assert defaults.ops_bridge_token == ""
 
-    # 驗證 .env.example 僅含非機密欄位，嚴禁包含 AGENT_BRIDGE_TOKEN 或任何 API Key
+    # 驗證 .env.example 僅含非機密欄位，嚴禁包含舊 Herdr 欄位或任何 API Key / Token
     project_root = Settings(_env_file=None).project_root
     env_example = (project_root / ".env.example").read_text(encoding="utf-8")
     assert "AGENT_DB_PATH=" in env_example
-    assert "AGENT_WORKSPACE_IDLE_MINUTES=" in env_example
+    assert "AGENT_BRIDGE_URL" not in env_example
     assert "AGENT_BRIDGE_TOKEN" not in env_example
+    assert "AGENT_WORKSPACE_IDLE_MINUTES" not in env_example
+    assert "OPS_BRIDGE_TOKEN" not in env_example
     assert "GEMINI_API_KEY=" not in env_example
     assert "OPENAI_API_KEY=" not in env_example
 
@@ -277,14 +204,10 @@ async def test_agent_boundary_tools_anti_ooc_and_ephemeral(tmp_path: Path) -> No
     """驗證兩支日常角色邊界工具皆為 ephemeral=True，且摘要工具嚴格白名單、防 OOC 不外洩技術細節。"""
     work_dir = tmp_path / "repo_alpha"
     work_dir.mkdir()
-    bridge, _ = _build_mock_bridge_client()
 
     async with AgentHost(
         db_path=tmp_path / "agent_tools.db",
-        bridge_client=bridge,
         allowed_cwds=[work_dir],
-        poll_interval_seconds=0,
-        reaper_interval_seconds=0,
     ) as host:
         tools = {t.name: t for t in create_agent_boundary_tools(host)}
         assert set(tools.keys()) == {"handoff_to_agent_project", "get_agent_projects_summary"}
@@ -327,7 +250,6 @@ def test_daily_chat_handoff_ws_event_and_memory_isolation(tmp_path: Path) -> Non
     """日常角色呼叫 handoff_to_agent_project 時推送 agent_handoff 卡片、寫入 agent.db 且不污染 nyx.db。"""
     work_dir = tmp_path / "nyx_workspace"
     work_dir.mkdir()
-    bridge, _ = _build_mock_bridge_client()
 
     base = Settings(_env_file=None)
     test_settings = Settings(
@@ -342,15 +264,16 @@ def test_daily_chat_handoff_ws_event_and_memory_isolation(tmp_path: Path) -> Non
 
     daily_provider = _ScriptedLLMProvider(
         rounds=[
-            # Round 1: 日常角色偵測到開發需求 -> 呼叫 handoff_to_agent_project
+            # Round 1: 日常角色偵測到開發需求 -> 呼叫統一入口 delegate_to_agent_host(action="handoff")
             [
                 StreamEvent.from_tool_call(
                     ToolCall(
                         id="call_handoff_1",
-                        name="handoff_to_agent_project",
+                        name="delegate_to_agent_host",
                         arguments={
+                            "action": "handoff",
                             "title": "排查登入 500 錯誤並補單元測試",
-                            "raw_user_message": "幫我修一下登入 API 的 500 錯誤，順便補測試",
+                            "message": "幫我修一下登入 API 的 500 錯誤，順便補測試",
                         },
                     )
                 )
@@ -364,10 +287,7 @@ def test_daily_chat_handoff_ws_event_and_memory_isolation(tmp_path: Path) -> Non
         db_path=tmp_path / "agent_isolated.db",
         llm_provider=daily_provider,
         bg_llm_provider=daily_provider,
-        bridge_client=bridge,
         allowed_cwds=[work_dir],
-        poll_interval_seconds=0,
-        reaper_interval_seconds=0,
     )
 
     app = create_app(
@@ -419,13 +339,13 @@ def test_daily_chat_handoff_ws_event_and_memory_isolation(tmp_path: Path) -> Non
 
 
 def test_agent_rest_api_projects_notes_status(tmp_path: Path) -> None:
-    """驗證 /api/agent/status、projects CRUD、封存回收 workspace 與 agent_notes 全套 CRUD。"""
+    """驗證 /api/agent/status、projects CRUD、封存與 agent_notes 全套 CRUD。"""
     allowed_dir = tmp_path / "allowed_repo"
     allowed_dir.mkdir()
     forbidden_dir = tmp_path / "forbidden_outside"
     forbidden_dir.mkdir()
 
-    bridge, bridge_state = _build_mock_bridge_client()
+    dispatcher, _ = _build_mock_dual_engine()
     base = Settings(_env_file=None)
     test_settings = Settings(
         _env_file=None,
@@ -441,10 +361,8 @@ def test_agent_rest_api_projects_notes_status(tmp_path: Path) -> None:
         db_path=tmp_path / "agent_rest.db",
         llm_provider=provider,
         bg_llm_provider=provider,
-        bridge_client=bridge,
         allowed_cwds=[allowed_dir],
-        poll_interval_seconds=0,
-        reaper_interval_seconds=0,
+        dual_dispatcher=dispatcher,
     )
     app = create_app(
         settings=test_settings,
@@ -456,13 +374,15 @@ def test_agent_rest_api_projects_notes_status(tmp_path: Path) -> None:
     )
 
     with TestClient(app) as client:
-        # 1. GET /api/agent/status
+        # 1. GET /api/agent/status（確認不含舊 Herdr 欄位）
         status_res = client.get("/api/agent/status")
         assert status_res.status_code == 200
         st = status_res.json()
         assert st["bridge_online"] is True
-        assert st["herdr_alive"] is True
-        assert "codex" in st["supported_engines"]
+        assert st["dual_engine_enabled"] is True
+        assert "herdr_alive" not in st
+        assert "herdr_version" not in st
+        assert "pi" in st["supported_engines"]
         assert str(allowed_dir.resolve()) in st["allowed_cwds"]
 
         # 2. POST /api/agent/projects（非白名單 cwd 應 400；空白標題應 400）
@@ -488,8 +408,11 @@ def test_agent_rest_api_projects_notes_status(tmp_path: Path) -> None:
         assert create_res.status_code == 200
         proj = create_res.json()["project"]
         proj_id = proj["id"]
-        assert proj["status"] == "active"
+        assert proj["status"] == "open"
+        assert proj["lifecycle"] == "open"
         assert proj["status_label_zh"] == "進行中"
+        assert "herdr_workspace_id" not in proj
+        assert "active_panes" not in proj
 
         # 3. GET /api/agent/projects（含篩選與無效狀態 400）
         all_res = client.get("/api/agent/projects?status=all")
@@ -511,7 +434,8 @@ def test_agent_rest_api_projects_notes_status(tmp_path: Path) -> None:
         assert detail_res.status_code == 200
         detail = detail_res.json()
         assert detail["project"]["id"] == proj_id
-        assert detail["herdr_alive"] is True
+        assert detail["dual_engine_ready"] is True
+        assert "herdr_alive" not in detail
         assert detail["recent_jobs"] == []
 
         assert client.get("/api/agent/projects/99999").status_code == 404
@@ -522,7 +446,7 @@ def test_agent_rest_api_projects_notes_status(tmp_path: Path) -> None:
         assert len(msgs_res.json()["messages"]) == 1
         assert msgs_res.json()["messages"][0]["content"] == "先檢查既有的 WebSocket 端點"
 
-        # 5. PATCH /api/agent/projects/{id}（改名與封存回收 Workspace）
+        # 5. PATCH /api/agent/projects/{id}（改名與封存）
         assert client.patch(f"/api/agent/projects/{proj_id}", json={}).status_code == 400
         patch_res = client.patch(
             f"/api/agent/projects/{proj_id}",
@@ -563,30 +487,29 @@ def test_agent_rest_api_projects_notes_status(tmp_path: Path) -> None:
         assert n_del.status_code == 200
         assert n_del.json()["deleted"] is True
         assert client.delete(f"/api/agent/notes/{note_id}").status_code == 404
-        assert bridge_state["closed_workspaces"] == []
 
 
 # =============================================================================
-# 5. WS /ws/agent/{project_id} 串流、雙層審批決策與中止任務
+# 5. WS /ws/agent/{project_id} 串流、高風險審批決策與中止任務
 # =============================================================================
 
 
 def test_agent_ws_streaming_high_risk_approval_blocked_and_cancel(tmp_path: Path) -> None:
-    """驗證 WS /ws/agent/{id} 推送 chunk/job_update/approval_request/done、審批核准/補句與取消 API。"""
+    """驗證 WS /ws/agent/{id} 推送 chunk/job_update/approval_request/done、審批核准與取消 API。"""
     work_dir = tmp_path / "ws_repo"
     work_dir.mkdir()
-    bridge, bridge_state = _build_mock_bridge_client()
+    dispatcher, engine_state = _build_mock_dual_engine()
 
     orchestrator_provider = _ScriptedLLMProvider(
         rounds=[
-            # Round 1: 規劃高風險指令 docker compose restart -> 應觸發第一層高風險預審攔截
+            # Round 1: 規劃高風險指令 docker compose restart -> 應觸發高風險預審攔截
             [
                 StreamEvent.from_tool_call(
                     ToolCall(
                         id="orch_call_1",
                         name="dispatch_agent_job",
                         arguments={
-                            "engine": "codex",
+                            "engine": "pi",
                             "prompt": "重新啟動 nyx 容器服務",
                             "command_preview": "docker compose restart nyx",
                             "summary_zh": "重啟 nyx 容器",
@@ -614,10 +537,8 @@ def test_agent_ws_streaming_high_risk_approval_blocked_and_cancel(tmp_path: Path
         db_path=tmp_path / "agent_ws_agent.db",
         llm_provider=orchestrator_provider,
         bg_llm_provider=orchestrator_provider,
-        bridge_client=bridge,
         allowed_cwds=[work_dir],
-        poll_interval_seconds=0,
-        reaper_interval_seconds=0,
+        dual_dispatcher=dispatcher,
     )
 
     app = create_app(
@@ -651,7 +572,7 @@ def test_agent_ws_streaming_high_risk_approval_blocked_and_cancel(tmp_path: Path
                 {
                     "type": "message",
                     "content": "幫我重啟 nyx 容器",
-                    "preferred_engine": "codex",
+                    "preferred_engine": "pi",
                 }
             )
             received: list[dict[str, Any]] = []
@@ -670,14 +591,15 @@ def test_agent_ws_streaming_high_risk_approval_blocked_and_cancel(tmp_path: Path
             approval_ev = [e for e in received if e["type"] == "approval_request"][0]
             job_id = approval_ev["job_id"]
             assert approval_ev["kind"] == "high_risk"
-            assert approval_ev["engine"] == "codex"
-            # 尚未核准前絕不呼叫 Bridge dispatch
-            assert len(bridge_state["dispatched"]) == 0
+            assert approval_ev["engine"] == "pi"
+            # 尚未核准前絕不呼叫雙引擎
+            assert len(engine_state["dispatched"]) == 0
 
             done_ev = [e for e in received if e["type"] == "done"][0]
-            assert done_ev["project_status"] == "waiting_approval"
+            assert done_ev["project_status"] == "open"
+            assert done_ev["dynamic_state"] == "needs_attention"
 
-            # 透過 REST 核准該高風險任務 -> 觸發 Bridge dispatch 並回推 job_update
+            # 透過 REST 核准該高風險任務 -> 立即轉為 running，並於背景觸發雙引擎執行完成
             dec_res = client.post(
                 f"/api/agent/jobs/{job_id}/decision",
                 json={"decision": "approved", "note": "已確認，請重啟"},
@@ -686,9 +608,16 @@ def test_agent_ws_streaming_high_risk_approval_blocked_and_cancel(tmp_path: Path
             dec_job = dec_res.json()["job"]
             assert dec_job["status"] == "running"
             assert dec_job["approval_decision"] == "approved"
-            assert len(bridge_state["dispatched"]) == 1
-            pane_id = dec_job["pane_id"]
-            assert pane_id
+
+            # 等待背景雙引擎透過 WS 推回 done 事件
+            got_dual_done = False
+            for _ in range(10):
+                ev = ws.receive_json()
+                if ev["type"] == "job_update" and ev.get("status") == "done":
+                    got_dual_done = True
+                    break
+            assert got_dual_done is True
+            assert len(engine_state["dispatched"]) == 1
 
             # 重複對非待審任務送審批應回傳 400；不存在的 job 應回傳 404
             assert (
@@ -706,44 +635,11 @@ def test_agent_ws_streaming_high_risk_approval_blocked_and_cancel(tmp_path: Path
                 == 404
             )
 
-            # 測試第二層 blocked 狀態與網頁補句（manual_input）透傳給 Bridge respond
-            bridge_state["pane_statuses"][pane_id] = "blocked"
-            # 透過 TestClient 的同一事件迴圈觸發單次輪詢，將任務轉為 blocked 並推送 approval_request
-            assert client.portal is not None
-            client.portal.call(host.poll_active_jobs_once)
-
-            got_blocked_req = False
-            for _ in range(10):
-                ev = ws.receive_json()
-                if ev["type"] == "approval_request" and ev.get("kind") == "blocked":
-                    got_blocked_req = True
-                    assert ev["pane_id"] == pane_id
-                    break
-            assert got_blocked_req is True
-
-            manual_res = client.post(
-                f"/api/agent/jobs/{job_id}/decision",
-                json={"decision": "manual_input", "note": "請改用方案 B 繼續跑測試"},
-            )
-            assert manual_res.status_code == 200
-            assert manual_res.json()["job"]["status"] == "running"
-            assert any(
-                r["pane_id"] == pane_id
-                and r["action"] == "input"
-                and "方案 B" in r["text"]
-                for r in bridge_state["responses"]
-            )
-
-            # 測試 cancel_job API
-            cancel_res = client.post(f"/api/agent/jobs/{job_id}/cancel")
-            assert cancel_res.status_code == 200
-            assert cancel_res.json()["job"]["status"] == "cancelled"
-            assert pane_id in bridge_state["cancelled_panes"]
+            # 測試不存在的 cancel_job API 回傳 404
             assert client.post("/api/agent/jobs/99999/cancel").status_code == 404
 
             # 測試 WS 上行 cancel
             ws.send_json({"type": "cancel"})
-            # 排空可能殘留的 job_update 後收到 cancelled
             got_cancelled = False
             for _ in range(10):
                 ev = ws.receive_json()
@@ -790,7 +686,7 @@ def test_frontend_agent_chatroom_ui_and_backward_compat(tmp_path: Path) -> None:
             "/api/agent/projects",
             "/ws/agent/",
             "approval-card",
-            "SSH 接管資訊",
+            "approval-ssh-bar",
             "agent_handoff",
             "approval_request",
             "job_update",

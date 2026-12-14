@@ -1,0 +1,51 @@
+[Unit]
+Description=Nyx Host Ops Bridge (Docker Lifecycle, Host Health Cache, Dual-Engine Exec & WoL Gateway)
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=nasadmin
+Group=docker
+# 保留 docker 群組權限，並補充 systemd-journal 讓 GET /v1/host/health 可唯讀查詢 smartd 日誌（免 root、絕不呼叫 smartctl）
+SupplementaryGroups=systemd-journal
+WorkingDirectory=/srv/docker/compose/nyx
+
+# 非機密預設值（容器連宿主機請於 EnvironmentFile 改設為 docker0 IP，如 172.17.0.1；嚴禁 0.0.0.0）
+# 注意：被納管的 genie-tts 容器之 docker-compose restart 策略應設為 unless-stopped，
+# 避免宿主機重開機時把已手動或自動休眠的容器強制拉起。
+Environment=PYTHONUNBUFFERED=1
+Environment=OPS_BRIDGE_BIND_HOST=127.0.0.1
+Environment=OPS_BRIDGE_PORT=18766
+Environment=OPS_BRIDGE_CONFIG=/etc/nyx/ops-bridge.config.json
+# 宿主機結構化雙引擎路徑（可於 /etc/nyx/ops-bridge.env 或 ops-bridge.config.json 的 agent_exec 覆寫）
+Environment=OPS_PI_BIN=/home/nasadmin/.npm-global/bin/pi
+Environment=AGY_CLI_BIN=/home/nasadmin/.local/bin/agy
+Environment=OPS_PI_EXTENSION_PATH=/srv/docker/compose/nyx/deploy/nas/ops_pi_readonly_extension.mjs
+# 技能工廠待審暫存區（僅放行 staging/ 給 AGY --add-dir，嚴禁放行 published/）
+Environment=OPS_SKILLS_STAGING_DIR=/srv/docker/appdata/nyx/data/sandbox_skills/staging
+
+# 受保護環境檔（請設 chmod 600、chown nasadmin:nasadmin，內含 OPS_BRIDGE_TOKEN）
+# 嚴禁將此檔案或任何金鑰加入 Git
+EnvironmentFile=/etc/nyx/ops-bridge.env
+
+ExecStart=/usr/bin/python3 /srv/docker/compose/nyx/deploy/nas/ops_bridge.py
+Restart=on-failure
+RestartSec=3
+
+# 持久化狀態目錄（systemd 自動建立 /var/lib/nyx-ops-bridge 歸屬 nasadmin 並注入 STATE_DIRECTORY）
+StateDirectory=nyx-ops-bridge
+StateDirectoryMode=0750
+
+# 最小權限唯讀能力：讓 docker compose 子行程可唯讀 /srv/docker/compose/*/.env（維持 root:root 600 免逐一改權限）
+# 嚴格限制僅 CAP_DAC_READ_SEARCH（純唯讀，不賦予任何寫入／修改／其他 root 能力）
+AmbientCapabilities=CAP_DAC_READ_SEARCH
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH
+
+# 資源上限與基本隔離（因需代跑宿主機 Node.js pi 與 agy CLI 子行程，放寬至 1536M 避免執行中觸發 OOM）
+MemoryMax=1536M
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

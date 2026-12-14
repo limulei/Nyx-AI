@@ -24,7 +24,7 @@ RUN apt-get update \
 # 複製輕量單檔官方 uv 執行檔（確保相容專案 uv.lock 與 uv_build）
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /usr/local/bin/
 
-# 建立 UID/GID 1000 非 root 執行帳號（對應 Linux 宿主機一般帳號，避免掛載 data/ SQLite 權限衝突）
+# 建立 UID/GID 1000 非 root 執行帳號（對應 Debian 主機 nasadmin，避免掛載 data/ SQLite 權限衝突）
 RUN groupadd -g 1000 nyx \
     && useradd -m -u 1000 -g 1000 -s /usr/sbin/nologin nyx
 

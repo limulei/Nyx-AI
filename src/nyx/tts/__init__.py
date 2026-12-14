@@ -14,6 +14,7 @@ from nyx.tts.base import (
     OpenAICompatTTSProvider,
     create_tts_provider,
 )
+from nyx.tts.bibibobo import BibiboboTTSProvider, BibiboboVoiceStore, synth_bibibobo_wav
 from nyx.tts.client import (
     TTSClient,
     TTSFailureReason,
@@ -22,6 +23,19 @@ from nyx.tts.client import (
     TTSSynthesisResult,
 )
 from nyx.tts.gpt_sovits import GPTSoVITSProvider, measure_wav_duration_ms
+from nyx.tts.lifecycle import (
+    BaseTTSLifecycleController,
+    ContainerState,
+    DisabledTTSLifecycleController,
+    OpsBridgeTTSLifecycleController,
+    TTSContainerTimeoutError,
+    TTSContainerTransitioningError,
+    TTSLifecycleDisabledError,
+    TTSLifecycleError,
+    TTSLifecycleSnapshot,
+    TTSOpsBridgeUnavailableError,
+    create_tts_lifecycle_controller,
+)
 
 __all__ = [
     "DEFAULT_AUDIO_CACHE_MAX_BYTES",

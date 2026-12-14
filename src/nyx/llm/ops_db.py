@@ -22,7 +22,7 @@ CREATE TABLE IF NOT EXISTS llm_profiles (
     base_url TEXT DEFAULT NULL,
     api_key_ref TEXT NOT NULL,
     thinking_budget INTEGER DEFAULT NULL,
-    thinking_level TEXT NOT NULL DEFAULT 'default'
+    thinking_level TEXT NOT NULL DEFAULT 'low'
         CHECK (thinking_level IN ('default', 'off', 'low', 'medium', 'high')),
     service_tier TEXT NOT NULL DEFAULT 'standard'
         CHECK (service_tier IN ('standard', 'flex')),
@@ -41,7 +41,7 @@ CREATE TABLE IF NOT EXISTS llm_routing (
         CHECK (slot IN ('main_chat', 'background', 'web_search', 'agent', 'translation')),
     profile_id TEXT NOT NULL REFERENCES llm_profiles(id),
     fallback_profile_id TEXT DEFAULT NULL REFERENCES llm_profiles(id),
-    thinking_level TEXT NOT NULL DEFAULT 'off'
+    thinking_level TEXT NOT NULL DEFAULT 'low'
         CHECK (thinking_level IN ('off', 'low', 'medium', 'high', 'default')),
     updated_at TEXT NOT NULL
 );
@@ -132,7 +132,7 @@ class LLMOpsDatabase:
         existing_cols = {str(row["name"]) for row in rows}
         if "thinking_level" not in existing_cols:
             await conn.execute(
-                "ALTER TABLE llm_profiles ADD COLUMN thinking_level TEXT NOT NULL DEFAULT 'default'"
+                "ALTER TABLE llm_profiles ADD COLUMN thinking_level TEXT NOT NULL DEFAULT 'low'"
             )
         if "thinking_price_per_1m" not in existing_cols:
             await conn.execute(
@@ -148,7 +148,7 @@ class LLMOpsDatabase:
         route_cols = {str(row["name"]) for row in route_rows}
         if "thinking_level" not in route_cols:
             await conn.execute(
-                "ALTER TABLE llm_routing ADD COLUMN thinking_level TEXT NOT NULL DEFAULT 'off'"
+                "ALTER TABLE llm_routing ADD COLUMN thinking_level TEXT NOT NULL DEFAULT 'low'"
             )
 
     async def close(self) -> None:

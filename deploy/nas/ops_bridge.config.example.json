@@ -1,0 +1,61 @@
+{
+  "bind_host": "127.0.0.1",
+  "port": 18766,
+  "docker_bin": "docker",
+  "docker": {
+    "enabled": true,
+    "auto_discover": false,
+    "allowed_compose_roots": [
+      "/srv/docker/compose",
+      "/home/nasadmin"
+    ],
+    "services": {
+      "genie_tts": {
+        "container_name": "genie-tts",
+        "allow_stop": true,
+        "allow_restart": true
+      }
+    }
+  },
+  "wol": {
+    "enabled": false,
+    "cooldown_sec": 10,
+    "devices": {
+      "desktop": {
+        "display_name": "Main PC",
+        "mac": "00:11:22:33:44:55",
+        "broadcast_ip": "192.0.2.255",
+        "bind_ip": "192.0.2.2",
+        "port": 9,
+        "repeat_count": 3,
+        "repeat_interval_ms": 100,
+        "probe_host": "192.0.2.10",
+        "probe_tcp_port": 22,
+        "probe_timeout_ms": 1000
+      }
+    }
+  },
+  "lan_probe": {
+    "enabled": false,
+    "targets": []
+  },
+  "agent_exec": {
+    "enabled": true,
+    "ops_pi_bin": "/home/nasadmin/.npm-global/bin/pi",
+    "ops_pi_extension_path": "/srv/docker/compose/nyx/deploy/nas/ops_pi_readonly_extension.mjs",
+    "agy_cli_bin": "/home/nasadmin/.local/bin/agy",
+    "agy_model": "gemini-4-hydrogen-medium",
+    "agy_effort": "medium",
+    "nyx_ssot_root": "/srv/docker/compose/nyx",
+    "skills_staging_dir": "/srv/docker/appdata/nyx/data/sandbox_skills/staging",
+    "allowed_cwds": [
+      "/srv/docker/compose/nyx",
+      "/home/nasadmin"
+    ]
+  },
+  "host_health": {
+    "enabled": true,
+    "zfs_pool": "tank",
+    "cache_ttl_sec": 600
+  }
+}

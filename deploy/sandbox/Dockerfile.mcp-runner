@@ -1,0 +1,25 @@
+# Phase 3 唯讀 FastMCP 技能執行器映像（極簡輕量，僅含 fastmcp + httpx + beautifulsoup4）
+# 以非 root UID 1000 運行，搭配 docker-compose.sandbox.yml 之 read_only: true 與 published:ro 唯讀掛載。
+FROM python:3.13-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    PYTHONPATH=/app/src \
+    NYX_SKILLS_EXPORT_ROOT=/exports/skills \
+    MCP_HOST=0.0.0.0 \
+    MCP_PORT=8765
+
+RUN groupadd -g 1000 nyx \
+    && useradd -m -u 1000 -g 1000 -s /usr/sbin/nologin nyx \
+    && pip install --no-cache-dir \
+        fastmcp \
+        httpx \
+        beautifulsoup4
+
+WORKDIR /app
+USER 1000:1000
+
+EXPOSE 8765
+
+CMD ["python3", "/app/mcp_skills_server.py"]

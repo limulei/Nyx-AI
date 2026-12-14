@@ -7,7 +7,7 @@
   2. 跨項目啟用備忘 `agent_notes`（`scope IN ('global', project.cwd)`）
   3. 本項目滾動技術摘要 `agent_projects.tech_summary`
   4. 尚未摘要之近期 `agent_messages`（預設最多 10 輪＝20 則）＋本輪使用者原話
-- 內建 Herdr 調度工具組（透過 `BaseLLMProvider.stream_events` 執行多輪 Tool Calling）。
+- 內建雙引擎調度與受控 Docker Ops 工具組（透過 `BaseLLMProvider.stream_events` 執行多輪 Tool Calling）。
 - 背景便宜模型（強制 `thinking_budget=0`）同步更新 `tech_summary` 與 1～2 句無技術細節的 `brief_for_chat`。
 """
 
@@ -25,7 +25,6 @@ from nyx.agent.models import (
     AgentMessage,
     AgentNote,
     AgentProject,
-    BridgeProjectDocsResponse,
 )
 from nyx.llm.base import BaseLLMProvider
 from nyx.llm.types import (
@@ -50,12 +49,15 @@ ChunkCallback = Callable[[str], Awaitable[None]]
 ORCHESTRATOR_BASE_SYSTEM_PROMPT: str = """你是 Nyx AgentHost 內建的「技術協調工程師（Orchestrator）」。
 請嚴格遵守以下工作準則：
 1. 全程使用繁體中文（台灣習慣用語），保持專業、簡潔、務實的工程師風格，不扮演任何虛擬角色。
-2. 你的職責是理解使用者的開發／除錯／維運需求，決定是否呼叫內部 Herdr 調度工具（`dispatch_agent_job`、`check_job_status`、`cancel_agent_job`、`get_project_context`），將實作任務派送給底層執行引擎（`codex` 或 `pi`）。
-3. 派工策略：
-   - 程式碼修改、重構、寫測試、除錯優先派送給 `codex` 或 `pi`（若使用者有指定偏好引擎則優先採用）。
+2. 你的職責是理解使用者的開發／除錯／維運需求：
+   - **開發／改檔／技能工廠任務**：呼叫內部調度工具（`dispatch_agent_job`、`check_job_status`、`cancel_agent_job`、`get_project_context`），依任務輕重分派給雙引擎（`pi` 負責系統／Docker 唯讀診斷與維運兜底；`agy` 負責重型開發、跨檔重構與 `mcp-tool-dev` 技能工廠開發並輸出至 `staging/<tool_name>/`）。
+   - **Docker 容器維運與診斷任務**（若已啟用 Ops Bridge 工具）：優先使用受控結構化工具（`ops_list_docker_services`、`ops_docker_status`、`ops_docker_stats`、`ops_docker_logs`、`ops_list_diun_updates`、`ops_request_docker_action`），絕不要為了查容器狀態／日誌或更新容器而派送重型代理！
+3. 派工與維運策略：
+   - 查詢容器是否卡住、佔用多少資源、近期報錯或有無新映像更新時，直接呼叫對應的 L0 唯讀工具（`ops_docker_status` / `ops_docker_stats` / `ops_docker_logs` / `ops_list_diun_updates`）並給出精準根因分析。
+   - 任何容器狀態變更（L2 `update`、L1 `restart` / `auto_heal`、`start` / `stop`）一律呼叫 `ops_request_docker_action`，系統會自動校驗保護名單並於網頁彈出互動審批卡片，由使用者點擊核准後執行（絕不可偽稱已經完成更新或重啟）。
    - 若僅是純觀念討論或資訊整理且不需要動手改檔，可直接回覆，無需強行派工。
-   - 派送任何涉及系統指令（如 docker、systemctl、git push、rm -rf、敏感路徑）的任務時，請務必填寫 `command_preview`，讓系統安全閘道進行透明審批。
-4. 若工具回報任務進入 `awaiting_approval`（高風險預攔截）或 Herdr Bridge 目前離線，請如實且清楚地向使用者說明狀態與後續操作方式，切勿捏造執行結果。
+   - 派送任何涉及系統指令（如 docker、systemctl、git push、rm -rf、敏感路徑）的任務給開發引擎時，請務必填寫 `command_preview`，讓系統安全閘道進行透明審批。
+4. 若工具回報任務進入 `awaiting_approval`（等待審批卡片核准）、命中受保護容器名單、或 Bridge 目前離線，請如實且清楚地向使用者說明狀態與後續操作方式，切勿捏造執行結果。
 5. 絕對不可在回覆中輸出任何 API Key、Bearer Token 或 `.env.secrets` 內容。"""
 
 SUMMARY_SYSTEM_PROMPT: str = """你是 Nyx AgentHost 的背景摘要整理器。
@@ -66,11 +68,11 @@ SUMMARY_SYSTEM_PROMPT: str = """你是 Nyx AgentHost 的背景摘要整理器。
 }"""
 
 WORKER_REPORT_SYSTEM_PROMPT: str = """你是 Nyx AgentHost 的技術成果彙整器。
-請將底層子代理（Codex / Pi Agent）執行結束後的原始終端紀錄，整理成給使用者閱讀的「乾淨結構化繁體中文（台灣習慣用語）回報」：
-1. 開頭用 1 句話直接說明本次任務結果（成功完成或執行失敗／中斷）。
-2. 視實際內容以精簡條列整理（有什麼才列什麼，絕不捏造）：
+請將底層雙引擎（Pi Agent / AGY CLI）執行結束後的結構化輸出，整理成給使用者閱讀的「乾淨結構化繁體中文（台灣習慣用語）回報」：
+1. 【防造假鐵律（最高優先）】：必須嚴格以「實際執行輸出」為唯一依據。如果輸出為空白、報錯或沒有任何實際指令執行紀錄與真實回傳數據，你**必須明確判定並回報未實際完成與原始錯誤原因**，嚴禁宣稱成功、嚴禁根據任務標題腦補執行結果或編造數據。
+2. 若有真實執行紀錄，開頭用 1 句話直接說明本次任務結果（成功完成或執行失敗／中斷），並視實際內容精簡條列（有什麼才列什麼，絕不捏造）：
    - **建立／修改檔案**：列出實際涉及的檔案
-   - **實作重點／執行輸出**：簡要說明完成了什麼，或關鍵指令輸出結果
+   - **實作重點／執行輸出**：簡要說明完成了什麼，或關鍵指令的實際輸出結果與數據
    - **測試與驗證**：列出執行的測試指令與通過／失敗結果
 3. 嚴格移除所有終端機雜訊：不可保留任何分隔線（如 ───、===）、Token／費用狀態列（如 ↑11k ↓889 $0.023）、耗時提示（Took 0.0s）、互動提示字元（esc to interrupt）或無關的原始程式碼大段傾印。
 4. 全文精簡扼要（原則上 80～300 字內），可直接以純文字與簡潔 Markdown（`**粗體**`、`` `行內程式碼` ``）輸出。"""
@@ -123,13 +125,53 @@ def strip_terminal_noise(raw_text: str) -> str:
     return "\n".join(cleaned_lines).strip()
 
 
+# 終端啟動歡迎畫面／無實質互動雜訊行（供防空轉假成功檢核使用）
+_WELCOME_BANNER_LINE_RE = re.compile(
+    r"^(?:"
+    r"[•·›>$#%\s]*$|"
+    r"(?:>_?\s*)?OpenAI\s+Codex\b.*$|"
+    r"(?:>_?\s*)?Pi\s+Coding\s+Agent\b.*$|"
+    r"model\s*:\s*.*$|"
+    r"directory\s*:\s*.*$|"
+    r"provider\s*:\s*.*$|"
+    r"tip\s*:\s*.*$|"
+    r".*\bfor\s+shortcuts\b.*$|"
+    r".*\b/?model\s+to\s+change\b.*$|"
+    r".*\buse\s+/help\b.*$|"
+    r".*\bctrl\+[a-z]\b.*$|"
+    r"^[›>$]\s*(?:Ask\s+anything|Type\s+a\s+message|Send\s+a\s+message).*$|"
+    r"^[0-9]+%\s+left\b.*$|"
+    r"^gpt-[a-z0-9.\-_]+\s+.*$"
+    r")",
+    re.IGNORECASE,
+)
+
+
+def is_welcome_only_output(raw_text: str) -> bool:
+    """判斷終端輸出是否為空或僅剩 Codex / Pi 啟動歡迎畫面，無任何實際指令執行證據。"""
+    cleaned = strip_terminal_noise(raw_text)
+    if not cleaned:
+        return True
+    substantive_lines: list[str] = []
+    for line in cleaned.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        # 剝除常見框線字元（如 │ ... │）後再比對歡迎詞
+        inner = stripped.strip("│|╭╮╰╯─━═ ").strip()
+        if not inner:
+            continue
+        if _WELCOME_BANNER_LINE_RE.match(inner):
+            continue
+        substantive_lines.append(inner)
+    return len(substantive_lines) == 0
 def build_orchestrator_tools() -> tuple[ToolSpec, ...]:
-    """建立技術協調 LLM 專用的內部 Herdr 調度工具宣告。"""
+    """建立技術協調 LLM 專用的內部雙引擎調度工具宣告（pi / agy）。"""
     return (
         ToolSpec(
             name="dispatch_agent_job",
             description=(
-                "將開發、修改程式碼、測試或維運任務派送給專案對應的 Herdr 執行引擎（codex 或 pi）。"
+                "將開發、修改程式碼、測試或維運任務派送給底層雙引擎（pi 輕量／熱備援，或 agy 重型主力）。"
                 "系統會自動驗證白名單 cwd 與高風險指令閘道；若命中高風險規則會鎖定為待審批。"
             ),
             parameters={
@@ -137,8 +179,8 @@ def build_orchestrator_tools() -> tuple[ToolSpec, ...]:
                 "properties": {
                     "engine": {
                         "type": "string",
-                        "enum": ["codex", "pi"],
-                        "description": "目標執行引擎：codex（預設）或 pi",
+                        "enum": ["pi", "agy"],
+                        "description": "目標執行引擎：pi（輕量預設）或 agy（重型主力）",
                     },
                     "prompt": {
                         "type": "string",
@@ -189,6 +231,112 @@ def build_orchestrator_tools() -> tuple[ToolSpec, ...]:
             parameters={
                 "type": "object",
                 "properties": {},
+            },
+        ),
+    )
+
+
+def build_ops_docker_tools() -> tuple[ToolSpec, ...]:
+    """建立受控的 Host Ops Bridge Docker 維運工具宣告（僅限 Docker 與 DIUN，嚴禁暴露 WOL）。"""
+    return (
+        ToolSpec(
+            name="ops_list_docker_services",
+            description="L0 唯讀：列出宿主機 Host Ops Bridge 白名單納管的所有 Docker 服務代號與受保護名單。",
+            parameters={"type": "object", "properties": {}},
+        ),
+        ToolSpec(
+            name="ops_docker_status",
+            description="L0 唯讀：查詢指定 Docker 服務的運行狀態、健康度、desired_state、manual_stopped 與是否受保護。",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "service_id": {
+                        "type": "string",
+                        "description": "Ops Bridge 白名單服務代號（例如 kazumi-web、suwayomi、genie_tts）",
+                    }
+                },
+                "required": ["service_id"],
+            },
+        ),
+        ToolSpec(
+            name="ops_docker_stats",
+            description="L0 唯讀：查詢指定 Docker 服務的即時 CPU%、記憶體使用量／上限、網路／磁碟 I/O 與 PIDs。",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "service_id": {
+                        "type": "string",
+                        "description": "Ops Bridge 白名單服務代號",
+                    }
+                },
+                "required": ["service_id"],
+            },
+        ),
+        ToolSpec(
+            name="ops_docker_logs",
+            description="L0 唯讀：擷取指定 Docker 服務近期已脫敏日誌（供診斷卡住、崩潰或報錯根因）。",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "service_id": {
+                        "type": "string",
+                        "description": "Ops Bridge 白名單服務代號",
+                    },
+                    "tail": {
+                        "type": "integer",
+                        "description": "要讀取的最後行數（預設 80，上限 300）",
+                    },
+                },
+                "required": ["service_id"],
+            },
+        ),
+        ToolSpec(
+            name="ops_list_diun_updates",
+            description="L0 唯讀：查詢 DIUN 偵測並推送至 Nyx 的容器映像更新通知清單（含 notice_id 與是否受保護）。",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "pending_only": {
+                        "type": "boolean",
+                        "description": "是否僅顯示待核准（pending_approval）的更新通知，預設 true",
+                    }
+                },
+            },
+        ),
+        ToolSpec(
+            name="ops_request_docker_action",
+            description=(
+                "L1/L2 寫入（強制彈出網頁互動審批卡片）：向使用者申請對指定白名單 Docker 容器執行維運變更。"
+                "支援 action：update（L2 更新映像＋60s Healthcheck 失敗自動舊 Digest Rollback）、"
+                "restart（L1 重啟）、auto_heal（L1 受 30 分鐘 2 次熔斷與 manual_stopped 保護重啟）、start、stop。"
+                "本工具絕不會在未核准前直接執行，只會建立待審批卡片供使用者點擊核准。"
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["update", "restart", "auto_heal", "start", "stop"],
+                        "description": "欲申請的 Docker 維運動作",
+                    },
+                    "service_id": {
+                        "type": "string",
+                        "description": "目標 Ops Bridge 白名單服務代號（例如 suwayomi、kazumi-web）",
+                    },
+                    "image": {
+                        "type": "string",
+                        "description": "選填（僅 update 使用）：指定要拉取的新映像 tag；留空則由 compose_dir 執行 docker compose pull",
+                    },
+                    "notice_id": {
+                        "type": "string",
+                        "description": "選填（僅 update 使用）：對應的 DIUN 通知 ID，核准更新成功後自動標記為 applied",
+                    },
+                    "reason": {
+                        "type": "string",
+                        "description": "給使用者閱讀的繁體中文變更說明與風險提示",
+                    },
+                },
+                "required": ["action", "service_id"],
             },
         ),
     )
@@ -280,28 +428,22 @@ class AgentOrchestrator:
         self,
         *,
         project: AgentProject,
-        project_docs: BridgeProjectDocsResponse | None = None,
+        project_docs: Any | None = None,
         notes: Sequence[AgentNote] = (),
         recent_jobs: Sequence[AgentJob] = (),
         preferred_engine: AgentEngine | None = None,
+        ops_context_summary: str = "",
     ) -> str:
         """嚴格依規格書第 3.2 節順序組裝技術協調層 System Instruction。"""
         sections: list[str] = [ORCHESTRATOR_BASE_SYSTEM_PROMPT]
 
         # 項目基本資訊
-        panes_desc = (
-            ", ".join(f"{eng}={pid}" for eng, pid in project.active_panes.items())
-            if project.active_panes
-            else "尚無存活窗格（派工時將自動建立或重建）"
-        )
         project_meta = [
             "## 當前項目資訊",
             f"- 項目 ID：#{project.id}",
             f"- 標題：{project.title}",
             f"- 工作目錄（cwd）：{project.cwd}",
             f"- 目前狀態：{project.status}（{project.status_label_zh}）",
-            f"- Herdr Workspace：{project.herdr_workspace_id or '尚未綁定（將按需建立）'}",
-            f"- 存活窗格：{panes_desc}",
         ]
         if preferred_engine:
             project_meta.append(f"- 本輪使用者指定偏好引擎：{preferred_engine}")
@@ -310,13 +452,15 @@ class AgentOrchestrator:
         # 1. 專案規範檔（AGENTS.md / PROGRESS.md）
         if project_docs is not None:
             doc_blocks: list[str] = []
-            if project_docs.agents_md.strip():
+            agents_md = str(getattr(project_docs, "agents_md", "") or "")
+            progress_md = str(getattr(project_docs, "progress_md", "") or "")
+            if agents_md.strip():
                 doc_blocks.append(
-                    f"### AGENTS.md（精簡前段）\n{project_docs.agents_md.strip()[:2500]}"
+                    f"### AGENTS.md（精簡前段）\n{agents_md.strip()[:2500]}"
                 )
-            if project_docs.progress_md.strip():
+            if progress_md.strip():
                 doc_blocks.append(
-                    f"### PROGRESS.md（精簡前段）\n{project_docs.progress_md.strip()[:2500]}"
+                    f"### PROGRESS.md（精簡前段）\n{progress_md.strip()[:2500]}"
                 )
             if doc_blocks:
                 sections.append("## 1. 專案規範與進度文件\n" + "\n\n".join(doc_blocks))
@@ -344,6 +488,10 @@ class AgentOrchestrator:
                 for j in recent_jobs[:5]
             ]
             sections.append("## 近期任務狀態\n" + "\n".join(job_lines))
+
+        # 補充 Host Ops Bridge Docker 維運環境摘要（若有啟用）
+        if ops_context_summary.strip():
+            sections.append("## Docker 維運環境（Host Ops Bridge）\n" + ops_context_summary.strip())
 
         return "\n\n".join(sections)
 
@@ -389,7 +537,7 @@ class AgentOrchestrator:
         context_parts: list[str] = []
         if is_rebuilt_workspace:
             context_parts.append(
-                "【歷史項目續聊脈絡：原 Herdr Workspace 已回收，請依據以下項目紀錄無縫接續】"
+                "【歷史項目續聊脈絡：請依據以下項目紀錄無縫接續】"
             )
         if project.tech_summary.strip():
             context_parts.append(f"## 項目技術摘要\n{project.tech_summary.strip()}")
@@ -414,12 +562,14 @@ class AgentOrchestrator:
         *,
         project: AgentProject,
         recent_messages: Sequence[AgentMessage],
-        project_docs: BridgeProjectDocsResponse | None,
+        project_docs: Any | None = None,
         notes: Sequence[AgentNote],
         recent_jobs: Sequence[AgentJob],
         tool_executor: ToolExecutor,
         on_chunk: ChunkCallback,
         preferred_engine: AgentEngine | None = None,
+        extra_tools: Sequence[ToolSpec] = (),
+        ops_context_summary: str = "",
     ) -> OrchestratorTurnResult:
         """執行一輪技術協調 LLM 對話（支援串流輸出與有上限 Tool Loop）。"""
         if self._llm is None:
@@ -431,9 +581,11 @@ class AgentOrchestrator:
             notes=notes,
             recent_jobs=recent_jobs,
             preferred_engine=preferred_engine,
+            ops_context_summary=ops_context_summary,
         )
         # recent_messages 已包含本輪剛寫入的 user 訊息
         working_messages = self.build_messages(recent_messages=recent_messages)
+        effective_tools = (*self._tools, *extra_tools) if extra_tools else self._tools
 
         collected_reply_parts: list[str] = []
         total_tool_calls = 0
@@ -442,7 +594,7 @@ class AgentOrchestrator:
             is_last_round = round_idx == self._max_tool_rounds - 1
             options = LLMGenerateOptions(
                 temperature=0.3,
-                tools=None if is_last_round else self._tools,
+                tools=None if is_last_round else effective_tools,
             )
 
             round_text_parts: list[str] = []
@@ -482,6 +634,27 @@ class AgentOrchestrator:
                 working_messages.append(ChatMessage.from_tool_result(result))
 
         final_reply = "".join(collected_reply_parts).strip()
+        if not final_reply and total_tool_calls > 0:
+            # 工具迴圈耗盡（或最後一輪未產出文字）時，補發一次不帶 tools 的強制純文字總結呼叫，
+            # 確保已查到的所有工具結果能完整整理回覆給使用者，不回傳空泛佔位句。
+            summary_messages = [
+                *working_messages,
+                ChatMessage.text(
+                    "user",
+                    "請根據以上所有已取得的工具執行結果，直接用繁體中文條理整理並完整回覆使用者，不要再呼叫任何工具。",
+                ),
+            ]
+            with use_usage_context(slot="agent", feature="agent_orchestrator"):
+                async for event in self._llm.stream_events(
+                    summary_messages,
+                    system_instruction=system_instruction,
+                    options=LLMGenerateOptions(temperature=0.3, tools=None),
+                ):
+                    if event.kind == "text_delta" and event.text:
+                        collected_reply_parts.append(event.text)
+                        await on_chunk(event.text)
+            final_reply = "".join(collected_reply_parts).strip()
+
         if not final_reply:
             final_reply = "已處理完成本輪協調動作。"
             await on_chunk(final_reply)
@@ -587,9 +760,23 @@ class AgentOrchestrator:
         raw_tail_text: str,
         failed: bool = False,
     ) -> str:
-        """將子代理原始終端輸出整理為乾淨、無終端雜訊的結構化成果回覆。"""
+        """將子代理原始終端輸出整理為乾淨、無終端雜訊的結構化成果回覆（含防空轉假成功硬護欄）。"""
         cleaned_tail = strip_terminal_noise(raw_tail_text)
-        status_label = "執行失敗或非預期結束" if failed else "已完成執行"
+
+        # P0 硬護欄：若終端僅剩空白或啟動歡迎畫面（無實質執行證據），嚴禁交給摘要模型腦補成功
+        if is_welcome_only_output(cleaned_tail):
+            reason = (
+                job.error_message
+                if failed and job.error_message
+                else "底層執行引擎停留在初始歡迎畫面，未偵測到實際指令執行紀錄或輸出數據（異常空轉）"
+            )
+            return (
+                f"⚠️ 子代理 `{job.engine}`（任務 `#{job.id}`）**未實際執行指令**。\n"
+                f"- **判定原因**：{reason}\n"
+                f"- **建議處理**：請檢查底層窗格是否正常就緒，或改用直通／維運端點重新執行。"
+            )
+
+        status_label = "執行失敗或非預期結束" if failed else "窗格已結束（請嚴格依據實際輸出判斷成敗）"
 
         llm_for_report = self._bg_llm or self._llm
         if llm_for_report is not None and cleaned_tail:
@@ -618,7 +805,8 @@ class AgentOrchestrator:
                 pass
 
         # 無 LLM 或呼叫失敗時的決定性乾淨回報（不含分隔線與費用列）
-        header = f"子代理 `{job.engine}`（任務 `#{job.id}`）{status_label}。"
+        fallback_status = "執行失敗或非預期結束" if failed else "已完成執行"
+        header = f"子代理 `{job.engine}`（任務 `#{job.id}`）{fallback_status}。"
         if not cleaned_tail:
             if failed and job.error_message:
                 return f"{header}\n- **原因**：{job.error_message}"

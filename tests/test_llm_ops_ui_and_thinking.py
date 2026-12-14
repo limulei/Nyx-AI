@@ -143,9 +143,9 @@ async def test_ops_db_idempotent_migration_and_zero_price_backfill(tmp_path: Pat
         assert custom_p.cached_price_per_1m == pytest.approx(1.11)
         assert custom_p.output_price_per_1m == pytest.approx(19.99)
 
-        # 既有槽位路由遷移後 thinking_level 預設為 off
+        # 既有槽位路由遷移後 thinking_level 預設為 low
         routing = router.get_routing()
-        assert routing["main_chat"]["thinking_level"] == "off"
+        assert routing["main_chat"]["thinking_level"] == "low"
     finally:
         await router.close()
 
@@ -208,7 +208,7 @@ def test_gemini_and_openai_thinking_level_mapping_and_priority() -> None:
     dummy_client = SimpleNamespace()
     msgs = [ChatMessage.text("user", "hello")]
 
-    # 1. Gemini 4.x：default 不強制覆寫；off -> MINIMAL；low/medium/high 對應 ThinkingLevel
+    # 1. Gemini 4.x：default 不強制覆寫；off -> LOW（不支援 MINIMAL 防呆）；low/medium/high 對應 ThinkingLevel
     g4_default = GeminiProvider(
         api_key="k",
         model="gemini-4-hydrogen",
@@ -228,7 +228,7 @@ def test_gemini_and_openai_thinking_level_mapping_and_priority() -> None:
     )
     _, _, cfg_off = g4_off.build_request_params(msgs)
     assert cfg_off.thinking_config is not None
-    assert cfg_off.thinking_config.thinking_level == types.ThinkingLevel.MINIMAL
+    assert cfg_off.thinking_config.thinking_level == types.ThinkingLevel.LOW
 
     g4_high = GeminiProvider(
         api_key="k",
@@ -241,13 +241,25 @@ def test_gemini_and_openai_thinking_level_mapping_and_priority() -> None:
     assert cfg_high.thinking_config is not None
     assert cfg_high.thinking_config.thinking_level == types.ThinkingLevel.HIGH
 
-    # 呼叫端顯式傳入 thinking_budget=0（背景管線相容）應覆寫 Profile 的 high 設定
+    # 呼叫端顯式傳入 thinking_budget=0（背景管線相容）對 gemini-4 亦安全降級為 LOW（不傳 MINIMAL）
     _, _, cfg_bg_override = g4_high.build_request_params(
         msgs,
         options=LLMGenerateOptions(thinking_budget=0),
     )
     assert cfg_bg_override.thinking_config is not None
-    assert cfg_bg_override.thinking_config.thinking_level == types.ThinkingLevel.MINIMAL
+    assert cfg_bg_override.thinking_config.thinking_level == types.ThinkingLevel.LOW
+
+    # flash-lite 才支援 MINIMAL
+    g35_lite_off = GeminiProvider(
+        api_key="k",
+        model="gemini-3.5-flash-lite",
+        thinking_budget=None,
+        thinking_level="off",
+        client=dummy_client,
+    )
+    _, _, cfg_lite_off = g35_lite_off.build_request_params(msgs)
+    assert cfg_lite_off.thinking_config is not None
+    assert cfg_lite_off.thinking_config.thinking_level == types.ThinkingLevel.MINIMAL
 
     # 2. Gemini 3.x：medium 對應 ThinkingLevel.MEDIUM
     g3_med = GeminiProvider(
@@ -304,7 +316,7 @@ def test_gemini_and_openai_thinking_level_mapping_and_priority() -> None:
     _, _, cfg_std = g4_std.build_request_params(msgs, options=LLMGenerateOptions(thinking_level="off"))
     assert cfg_std.service_tier is None
     assert cfg_std.thinking_config is not None
-    assert cfg_std.thinking_config.thinking_level == types.ThinkingLevel.MINIMAL
+    assert cfg_std.thinking_config.thinking_level == types.ThinkingLevel.LOW
 
     g4_flex = GeminiProvider(api_key="k", model="gemini-4-hydrogen", service_tier="flex", client=dummy_client)
     _, _, cfg_flex = g4_flex.build_request_params(msgs, options=LLMGenerateOptions(thinking_level="high"))
@@ -473,7 +485,6 @@ def test_discover_models_web_search_guard_and_ui_elements(
         agent_db_path=tmp_path / "agent.db",
         media_dir=tmp_path / "media",
         tts_enabled=False,
-        agent_bridge_url="",
         enable_web_tools=False,
         enable_nas_tools=False,
         enable_youtube_tools=False,
@@ -598,31 +609,25 @@ def test_discover_models_web_search_guard_and_ui_elements(
             )
             assert upd_route.status_code == 200
             assert upd_route.json()["routing"]["main_chat"]["thinking_level"] == "low"
-            assert upd_route.json()["routing"]["background"]["thinking_level"] == "off"
+            assert upd_route.json()["routing"]["background"]["thinking_level"] == "low"
 
-            # 嘗試將 openai_compat 綁定至 web_search -> 必須被拒（HTTP 400 + INVALID_WEB_SEARCH_PROVIDER）
-            bad_route = client.put(
-                "/api/llm/routing",
-                json={"slot": "web_search", "profile_id": "oai-chat"},
-            )
-            assert bad_route.status_code == 400
-            assert bad_route.json()["error"]["code"] == "INVALID_WEB_SEARCH_PROVIDER"
-
-            # 嘗試將 openai_compat 綁定為 web_search 的回退模型 -> 同樣必須被拒
-            bad_fb = client.put(
+            # web_search 槽位已解耦為搜尋結果整理層，允許自由綁定 openai_compat 模型，且獨立 Gemini Grounding 備援仍可解析
+            ok_route = client.put(
                 "/api/llm/routing",
                 json={
                     "slot": "web_search",
-                    "profile_id": "gemini-bg",
-                    "fallback_profile_id": "oai-chat",
+                    "profile_id": "oai-chat",
+                    "fallback_profile_id": "gemini-bg",
                 },
             )
-            assert bad_fb.status_code == 400
-            assert bad_fb.json()["error"]["code"] == "INVALID_WEB_SEARCH_PROVIDER"
+            assert ok_route.status_code == 200
+            assert ok_route.json()["routing"]["web_search"]["profile_id"] == "oai-chat"
+            g_pri, _g_fb, g_key = router.resolve_gemini_grounding_profiles()
+            assert g_pri is not None and g_pri.provider_type == "gemini"
+            assert g_key == secret_g
 
-            # 6. 驗證前端 static/index.html 已包含 4 欄路由、自動定價、Flex 選擇與移除舊版 Profile 思考下拉
+            # 6. 驗證前端 static/index.html 已包含 4 欄路由、自動定價、Flex 選擇、Exa 額度監控卡與防呆
             html = (Path(__file__).resolve().parents[1] / "static" / "index.html").read_text(encoding="utf-8")
-            assert 'id="profThinkingLevel"' not in html
             for needle in (
                 'id="settingsCharSelectWrap"',
                 'id="routingDirtyIndicator"',
@@ -633,10 +638,13 @@ def test_discover_models_web_search_guard_and_ui_elements(
                 'id="discoverModelsBtn"',
                 "/api/llm/discover-models",
                 "/api/llm/pricing-catalog",
+                'id="profThinkingLevel"',
                 'id="profServiceTier"',
+                "modelDisallowsOffThinking",
                 'id="resetOfficialPriceBtn"',
                 'id="pricingMatchHint"',
                 'id="openaiBaseUrlPresets"',
+                'id="exaBudgetCard"',
                 "Input $/1M",
                 "Cached $/1M",
                 "Output $/1M",

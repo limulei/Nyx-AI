@@ -203,7 +203,7 @@ async def test_secrets_live_reload_and_zero_plaintext_leak(tmp_path: Path) -> No
     secrets_path = tmp_path / ".env.secrets"
     secret_a = "AIzaSuperSecretKey9876"
     secret_b = "gsk_GroqLiveAddedKey5432"
-    secrets_path.write_text(f"GEMINI_API_KEY={secret_a}\nAGENT_BRIDGE_TOKEN=bridge-tok\n", encoding="utf-8")
+    secrets_path.write_text(f"GEMINI_API_KEY={secret_a}\nOPS_BRIDGE_TOKEN=bridge-tok\n", encoding="utf-8")
 
     settings = Settings(_env_file=None, project_root=tmp_path, llm_ops_db_path=db_path)  # type: ignore[call-arg]
     router = LLMRouter(
@@ -216,7 +216,7 @@ async def test_secrets_live_reload_and_zero_plaintext_leak(tmp_path: Path) -> No
 
     try:
         keys_before = {item["name"]: item for item in router.list_available_key_refs()}
-        assert "AGENT_BRIDGE_TOKEN" not in keys_before
+        assert "OPS_BRIDGE_TOKEN" not in keys_before
         assert keys_before["GEMINI_API_KEY"]["configured"] is True
         assert keys_before["GEMINI_API_KEY"]["masked"] == "****9876"
         assert secret_a not in str(keys_before)

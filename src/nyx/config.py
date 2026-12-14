@@ -153,6 +153,49 @@ class Settings(BaseSettings):
         default="tw_meme,acg,ai_tech",
         description="迷因雷達預設追蹤分類（逗號分隔：tw_meme / acg / ai_tech）",
     )
+    trend_radar_gemini_categories: str = Field(
+        default="",
+        description="選填：指定直接走 Gemini Google Search Grounding 的迷因雷達分類（逗號分隔，如 tw_meme；留空則全部優先走 Exa）",
+    )
+
+    # --- Exa 搜尋引擎與雙層預算設定（EXA_API_KEY 僅放 .env.secrets） ---
+    exa_api_key: str = Field(
+        default="",
+        repr=False,
+        description="Exa Search API 金鑰（僅從 .env.secrets 讀取，禁止印出明文）",
+    )
+    exa_search_type: Literal["auto", "fast", "instant", "neural", "keyword", "deep"] = Field(
+        default="auto",
+        description="Exa /search 預設檢索模式（auto / fast / instant / neural / keyword / deep）",
+    )
+    exa_monthly_budget_usd: float = Field(
+        default=9.0,
+        ge=0.0,
+        le=1000.0,
+        description="Exa 全域 UTC 月預算軟上限（美元，預設 9.0 保留緩衝，達上限後自動切換 Gemini Grounding 備援）",
+    )
+    exa_trend_monthly_budget_usd: float = Field(
+        default=2.5,
+        ge=0.0,
+        le=1000.0,
+        description="TrendRadar 專用之 Exa UTC 月預算子上限（美元，達上限僅暫停背景採集不影響日常對話）",
+    )
+    exa_daily_chat_limit: int = Field(
+        default=40,
+        ge=1,
+        le=1000,
+        description="日常對話 Exa 搜尋每日次數上限（防止 Tool Loop 異常連打一夜耗盡月額度）",
+    )
+    exa_daily_trend_limit: int = Field(
+        default=12,
+        ge=1,
+        le=200,
+        description="TrendRadar Exa 採集每日次數上限（獨立於日常對話計算）",
+    )
+    web_search_grounding_profile_id: str = Field(
+        default="",
+        description="選填：Gemini Google Search Grounding 備援專用之 llm_profiles.id（留空則自動從 LLMRouter 挑選可用 Gemini 設定檔）",
+    )
 
     # --- NAS 唯讀監控一般設定（非機密，皆為唯讀路徑或內部代理位址） ---
     enable_nas_tools: bool = Field(
@@ -185,13 +228,13 @@ class Settings(BaseSettings):
     )
 
     # --- TTS 語音合成側車一般設定（非機密，預設關閉以免離線開發試圖連線） ---
-    tts_provider: Literal["gpt_sovits", "genie", "openai_compat", "disabled"] = Field(
-        default="gpt_sovits",
-        description="主 TTS 供應商類型（gpt_sovits / genie / openai_compat / disabled）；當 tts_enabled=false 時自動降級為 disabled",
+    tts_provider: Literal["bibibobo", "gpt_sovits", "genie", "openai_compat", "disabled"] = Field(
+        default="genie",
+        description="主 TTS 供應商類型（bibibobo / gpt_sovits / genie / openai_compat / disabled）；當 tts_enabled=false 時自動降級為 disabled",
     )
-    tts_fallback_provider: Literal["openai_compat", "disabled"] = Field(
-        default="disabled",
-        description="主 TTS 離線或單句合成失敗時自動切換之備援供應商（openai_compat / disabled）",
+    tts_fallback_provider: Literal["bibibobo", "openai_compat", "disabled"] = Field(
+        default="bibibobo",
+        description="主 TTS 離線或單句合成失敗時自動切換之備援供應商（bibibobo / openai_compat / disabled）",
     )
     tts_enabled: bool = Field(
         default=False,
@@ -260,7 +303,95 @@ class Settings(BaseSettings):
         description="單句合成音訊短效記憶體快取存活秒數",
     )
 
-    # --- AgentHost 與 Herdr Bridge 設定（非機密放 .env，驗證權杖僅放 .env.secrets） ---
+    # --- Host Ops Bridge 與 TTS 容器生命週期控制（非機密放 .env，權杖僅放 .env.secrets） ---
+    ops_bridge_url: str = Field(
+        default="",
+        description="選填：宿主機 Ops Bridge 服務位址（如 http://127.0.0.1:18766；留空則優雅降級為 disabled）",
+    )
+    ops_bridge_token: str = Field(
+        default="",
+        repr=False,
+        description="Host Ops Bridge Bearer 驗證權杖（僅從 .env.secrets 讀取，禁止印出明文）",
+    )
+    ops_bridge_timeout_sec: float = Field(
+        default=15.0,
+        gt=1.0,
+        le=60.0,
+        description="Ops Bridge HTTP 請求逾時秒數",
+    )
+    tts_lifecycle_mode: Literal["ops_bridge", "disabled"] = Field(
+        default="disabled",
+        description="TTS 容器生命週期管理模式（ops_bridge / disabled）",
+    )
+    tts_lifecycle_service_id: str = Field(
+        default="genie_tts",
+        description="於 Ops Bridge 白名單中註冊的 TTS 容器邏輯代號",
+    )
+    tts_idle_stop_sec: int = Field(
+        default=1800,
+        ge=0,
+        le=86400,
+        description="TTS 容器閒置自動休眠秒數（0 表示停用自動休眠）",
+    )
+    tts_startup_timeout_sec: float = Field(
+        default=45.0,
+        ge=5.0,
+        le=300.0,
+        description="TTS 容器啟動後等待健康就緒之最長秒數",
+    )
+    ops_protected_containers: str = Field(
+        default="immich_postgres,immich_redis,nyx,portainer,sidestore-vpn",
+        description="受保護容器名單（逗號分隔），禁止自動重啟或自動更新",
+    )
+    diun_webhook_token: str = Field(
+        default="",
+        repr=False,
+        description="選填：DIUN Webhook Bearer 驗證權杖（僅從 .env.secrets 讀取）",
+    )
+    sandbox_skills_root: Path = Field(
+        default=Path("data/sandbox_skills"),
+        description="沙盒 Skill 匯出根目錄（內含 staging/ 與 published/）",
+    )
+    sandbox_mcp_url: str = Field(
+        default="",
+        description="選填：唯讀 FastMCP 技能執行器位址（如 http://nyx-skill-mcp-runner:8765/mcp；留空則退回本機唯讀 Gateway）",
+    )
+
+    # --- Nyx v2 雙引擎（Pi + AGY CLI）與三層路由設定（皆為非機密設定） ---
+    routing_policy_path: Path = Field(
+        default=Path("routing_policy.yaml"),
+        description="AgentHost 三層宣告式路由規則 YAML 檔案路徑",
+    )
+    enable_dual_engine_runners: bool = Field(
+        default=False,
+        description="是否於 AgentHost 直通模式啟用本機結構化雙引擎執行器（ops-pi RPC/JSON 與 AGY CLI stream-json）",
+    )
+    ops_pi_bin: str = Field(
+        default="pi",
+        description="宿主機 ops-pi 執行檔名稱或絕對路徑",
+    )
+    ops_pi_extension_path: Path = Field(
+        default=Path("deploy/nas/ops_pi_readonly_extension.mjs"),
+        description="ops-pi 強制掛載之唯讀工具權限攔截 Extension 檔案路徑",
+    )
+    agy_cli_bin: str = Field(
+        default="/usr/local/bin/agy",
+        description="Debian NAS 宿主機無頭 AGY CLI 執行檔路徑",
+    )
+    agy_cli_model: str = Field(
+        default="",
+        description="選填：AGY CLI 預設模型 ID（如 gemini-4-hydrogen-medium；留空則由 UI 或 CLI 預設決定）",
+    )
+    agy_cli_effort: str = Field(
+        default="",
+        description="選填：AGY CLI 預設思考強度（none|low|medium|high|xhigh|max；留空則不指定）",
+    )
+    nyx_ssot_root: str = Field(
+        default="",
+        description="選填：宿主機 Nyx SSOT 規範檔根目錄（如 /srv/docker/compose/nyx），與使用者任務 cwd 解耦",
+    )
+
+    # --- AgentHost 雙引擎調度設定（非機密放 .env，驗證權杖僅放 .env.secrets） ---
     enable_agent_tools: bool = Field(
         default=True,
         description="是否啟用日常角色的 Agent 項目交接（handoff_to_agent_project）與防 OOC 唯讀摘要工具（get_agent_projects_summary）",
@@ -269,24 +400,9 @@ class Settings(BaseSettings):
         default=Path("data/agent.db"),
         description="獨立 AgentHost SQLite 資料庫路徑（與角色記憶 nyx.db 徹底分檔隔離）",
     )
-    agent_bridge_url: str = Field(
-        default="",
-        description="選填：Debian 宿主機 Herdr Bridge 內部服務位址（如 http://127.0.0.1:18765；留空則離線降級）",
-    )
-    agent_bridge_token: str = Field(
-        default="",
-        repr=False,
-        description="Herdr Bridge Bearer 驗證權杖（僅從 .env.secrets 讀取，禁止印出明文）",
-    )
     agent_allowed_cwds: str = Field(
         default="",
         description="選填：允許 Agent 操作的專案目錄白名單（逗號分隔，如 /srv/docker/compose/nyx,/path/to/your/projects）",
-    )
-    agent_workspace_idle_minutes: int = Field(
-        default=60,
-        ge=1,
-        le=1440,
-        description="Herdr Workspace 閒置自動回收時間門檻（分鐘）",
     )
     agent_extra_risk_patterns: str = Field(
         default="",
@@ -358,6 +474,11 @@ class Settings(BaseSettings):
     def resolved_youtube_output_dir(self) -> Path:
         """取得解析後的 YouTube 成品輸出資料夾路徑。"""
         return self._resolve_path(self.youtube_output_dir)
+
+    @property
+    def parsed_ops_protected_containers(self) -> tuple[str, ...]:
+        """解析逗號分隔的受保護 Docker 容器名單。"""
+        return tuple(item.strip() for item in self.ops_protected_containers.split(",") if item.strip())
 
     @property
     def parsed_agent_allowed_cwds(self) -> list[str]:

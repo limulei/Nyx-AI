@@ -30,6 +30,11 @@ class BaseLLMProvider(ABC):
     def model_name(self) -> str:
         """回傳目前預設使用的模型名稱。"""
 
+    @property
+    def service_tier(self) -> str:
+        """回傳目前處理層級（standard 或 flex；預設 standard）。"""
+        return "standard"
+
     @abstractmethod
     async def generate(
         self,

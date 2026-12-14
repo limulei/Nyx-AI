@@ -1,7 +1,7 @@
-"""工具人 Agent 執行引擎宣告契約（WorkerEngineSpec）。
+"""雙引擎執行器宣告契約（WorkerEngineSpec：Pi 輕量／熱備援 ＋ AGY 重型主力）。
 
-將 `codex`、`pi` 與預留的 `agy`（Milestone A3b）從硬編碼字串收斂為統一結構，
-供 `AgentHost`、`HerdrBridgeClient` 與 `/api/capabilities` 共用。
+已移除舊版 Codex CLI 與 Herdr TUI 引擎，統一收斂為 `pi` 與 `agy` 雙引擎，
+供 `AgentHost`、雙引擎執行器與 `/api/capabilities` 共用。
 """
 
 from __future__ import annotations
@@ -12,9 +12,9 @@ from typing import Any
 
 @dataclass(frozen=True, slots=True)
 class WorkerEngineSpec:
-    """單一底層工具人執行引擎的宣告規格。"""
+    """單一底層執行引擎的宣告規格。"""
 
-    id: str  # "codex" | "pi" | "agy"
+    id: str  # "pi" | "agy"
     display_name: str
     supports_interactive: bool
     default_timeout_sec: int = 300
@@ -32,25 +32,18 @@ class WorkerEngineSpec:
 
 DEFAULT_WORKER_ENGINES: tuple[WorkerEngineSpec, ...] = (
     WorkerEngineSpec(
-        id="codex",
-        display_name="Codex CLI",
-        supports_interactive=True,
-        default_timeout_sec=300,
-        enabled=True,
-    ),
-    WorkerEngineSpec(
         id="pi",
-        display_name="Pi Coding Agent",
-        supports_interactive=True,
+        display_name="Pi Coding Agent（輕量／熱備援）",
+        supports_interactive=False,
         default_timeout_sec=300,
         enabled=True,
     ),
     WorkerEngineSpec(
         id="agy",
-        display_name="Antigravity CLI (預留 A3b)",
-        supports_interactive=True,
+        display_name="Antigravity CLI（重型主力）",
+        supports_interactive=False,
         default_timeout_sec=600,
-        enabled=False,
+        enabled=True,
     ),
 )
 
@@ -65,7 +58,7 @@ def get_worker_engine_spec(engine_id: str) -> WorkerEngineSpec | None:
 
 
 def list_worker_engine_specs(*, enabled_only: bool = False) -> list[WorkerEngineSpec]:
-    """列出工具人執行引擎規格清單。"""
+    """列出雙引擎規格清單。"""
     if enabled_only:
         return [spec for spec in DEFAULT_WORKER_ENGINES if spec.enabled]
     return list(DEFAULT_WORKER_ENGINES)

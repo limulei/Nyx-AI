@@ -20,7 +20,7 @@ import re
 import time
 from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -89,7 +89,7 @@ DEEPSEEK_MODEL_PRESETS: tuple[str, ...] = (
 )
 
 _LOCAL_HOSTS: frozenset[str] = frozenset({"localhost", "127.0.0.1", "::1", "0.0.0.0"})
-_NON_LLM_SECRET_NAMES: frozenset[str] = frozenset({"AGENT_BRIDGE_TOKEN"})
+_NON_LLM_SECRET_NAMES: frozenset[str] = frozenset({"OPS_BRIDGE_TOKEN", "DIUN_WEBHOOK_TOKEN"})
 _ENV_LINE_RE = re.compile(r"^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$")
 _PROFILE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _KEY_REF_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{1,63}$")
@@ -131,7 +131,7 @@ class ProfileNotFoundError(LLMOpsError):
         self.profile_id = profile_id
 
 
-def normalize_thinking_level(raw: str | None, *, default: str = "off") -> str:
+def normalize_thinking_level(raw: str | None, *, default: str = "low") -> str:
     """驗證並正規化思考程度欄位（合法值：off / low / medium / high / default）。"""
     cleaned = (raw or default).strip().lower() or default
     if cleaned not in VALID_THINKING_LEVELS:
@@ -297,7 +297,7 @@ class ProfileCreateOrUpdate:
     api_key_ref: str
     base_url: str | None = None
     thinking_budget: int | None = None
-    thinking_level: str = "default"
+    thinking_level: str = "low"
     service_tier: str = "standard"
     input_price_per_1m: float = 0.0
     cached_price_per_1m: float = 0.0
@@ -366,17 +366,19 @@ def _extract_error_code(exc: BaseException) -> str:
         return "HTTP_401"
     if "403" in msg or "forbidden" in msg:
         return "HTTP_403"
+    if "503" in msg or "unavailable" in msg or "high demand" in msg:
+        return "HTTP_503"
     if "timeout" in msg or "timed out" in msg:
         return "TIMEOUT"
     return type(exc).__name__.upper()
 
 
 def _should_trigger_fallback(exc: BaseException, *, service_tier: str = "standard") -> bool:
-    """遇到 404（模型不存在）或 429（額度／限流）時觸發槽位回退；
+    """遇到 404（模型不存在）、429（額度／限流）或 503（上游尖峰過載）時觸發槽位回退；
     Flex 彈性層級若遇 TIMEOUT 亦自動觸發回退至標準層。
     """
     code = _extract_error_code(exc)
-    if code in ("HTTP_404", "HTTP_429"):
+    if code in ("HTTP_404", "HTTP_429", "HTTP_503"):
         return True
     if service_tier == "flex" and code == "TIMEOUT":
         return True
@@ -488,7 +490,7 @@ class UsageTracker:
             FROM llm_usage_logs
             WHERE created_at >= ?
             GROUP BY feature
-            ORDER BY (SUM(prompt_tokens) + SUM(completion_tokens) + SUM(thinking_tokens)) DESC
+            ORDER BY (SUM(prompt_tokens) + SUM(completion_tokens) + SUM(thinking_tokens)) DESC, SUM(estimated_cost_usd) DESC
             """,
             (since_iso,),
         )
@@ -527,7 +529,7 @@ class UsageTracker:
             FROM llm_usage_logs
             WHERE created_at >= ?
             GROUP BY model_id, provider_type
-            ORDER BY (SUM(prompt_tokens) + SUM(completion_tokens) + SUM(thinking_tokens)) DESC
+            ORDER BY (SUM(prompt_tokens) + SUM(completion_tokens) + SUM(thinking_tokens)) DESC, SUM(estimated_cost_usd) DESC
             """,
             (since_iso,),
         )
@@ -566,6 +568,55 @@ class UsageTracker:
             "estimated_cost_usd": round(estimated_cost_usd, 6),
             "by_feature": by_feature,
             "by_model": by_model,
+        }
+
+    async def get_exa_monthly_spend(self, *, now_utc: datetime | None = None) -> dict[str, Any]:
+        """以 UTC 月份精準彙總 Exa API 當月真實扣款（`costDollars.total`）。
+
+        Exa 免費額度於每月 1 號 00:00:00 UTC 重置；`llm_usage_logs.created_at`
+        可能帶有本地時區偏移（如 `+08:00`），因此 SQL 一律以 SQLite 原生
+        `datetime(created_at)` 正規化至 UTC 後再比對，杜絕跨時區月初提前誤判重置。
+        """
+        utc_now = (
+            now_utc.astimezone(timezone.utc)
+            if now_utc is not None
+            else datetime.now(timezone.utc)
+        )
+        month_start = utc_now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+        if month_start.month == 12:
+            next_month = month_start.replace(year=month_start.year + 1, month=1)
+        else:
+            next_month = month_start.replace(month=month_start.month + 1)
+
+        month_start_iso = month_start.isoformat()
+        next_month_iso = next_month.isoformat()
+        conn = self._db.connection
+        cursor = await conn.execute(
+            """
+            SELECT
+                COUNT(*) AS total_calls,
+                COALESCE(SUM(estimated_cost_usd), 0.0) AS total_spend_usd,
+                COALESCE(SUM(CASE WHEN feature = 'exa_trend' THEN estimated_cost_usd ELSE 0.0 END), 0.0) AS trend_spend_usd,
+                COALESCE(SUM(CASE WHEN feature = 'exa_search' THEN estimated_cost_usd ELSE 0.0 END), 0.0) AS chat_spend_usd,
+                COALESCE(SUM(CASE WHEN feature = 'exa_contents' THEN estimated_cost_usd ELSE 0.0 END), 0.0) AS contents_spend_usd
+            FROM llm_usage_logs
+            WHERE provider_type = 'exa'
+              AND status = 'ok'
+              AND datetime(created_at) >= datetime(?)
+              AND datetime(created_at) < datetime(?)
+            """,
+            (month_start_iso, next_month_iso),
+        )
+        row = await cursor.fetchone()
+        return {
+            "utc_month": month_start.strftime("%Y-%m"),
+            "month_start_utc": month_start.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "resets_at_utc": next_month.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "total_calls": int(row["total_calls"] or 0) if row else 0,
+            "total_spend_usd": round(float(row["total_spend_usd"] or 0.0), 6) if row else 0.0,
+            "trend_spend_usd": round(float(row["trend_spend_usd"] or 0.0), 6) if row else 0.0,
+            "chat_spend_usd": round(float(row["chat_spend_usd"] or 0.0), 6) if row else 0.0,
+            "contents_spend_usd": round(float(row["contents_spend_usd"] or 0.0), 6) if row else 0.0,
         }
 
     async def get_logs(
@@ -683,7 +734,7 @@ class TrackedLLMProvider(BaseLLMProvider):
         tracker: UsageTracker,
         fallback: LLMProfile | None = None,
         fallback_provider: BaseLLMProvider | None = None,
-        slot_thinking_level: str = "off",
+        slot_thinking_level: str = "low",
     ) -> None:
         self._slot = slot
         self._primary = primary
@@ -717,6 +768,10 @@ class TrackedLLMProvider(BaseLLMProvider):
     @property
     def model_name(self) -> str:
         return self._primary_provider.model_name
+
+    @property
+    def service_tier(self) -> str:
+        return str(getattr(self._primary_provider, "service_tier", "standard") or "standard")
 
     def _resolve_context(self) -> tuple[str, str, str | None]:
         ctx = current_usage_context.get()
@@ -947,6 +1002,11 @@ class RoutedLLMProvider(BaseLLMProvider):
         profile = self._router.get_slot_profile(self._slot)
         return profile.model_id if profile is not None else "unconfigured"
 
+    @property
+    def service_tier(self) -> str:
+        profile = self._router.get_slot_profile(self._slot)
+        return profile.service_tier if profile is not None else "standard"
+
     async def generate_with_usage(
         self,
         messages: Sequence[ChatMessage],
@@ -1130,12 +1190,59 @@ class LLMRouter:
     # ------------------------------------------------------------------
 
     async def initialize(self) -> None:
-        """連線資料庫、空庫時自動自 `.env` 匯入預設 Profile、回填官方定價與歷史零元費用，並載入初始快照。"""
+        """連線資料庫、空庫時自動自 `.env` 匯入預設 Profile、回填官方定價、修正不支援 off 之槽位與歷史零元費用，並載入初始快照。"""
         await self._db.connect()
         await self._seed_defaults_if_empty()
         await self._backfill_zero_priced_profiles()
+        await self._sanitize_unsupported_off_thinking()
         await self.reload()
         await self.recalculate_zero_cost_logs()
+
+    @staticmethod
+    def _model_disallows_off_thinking(provider_type: str, model_id: str) -> bool:
+        """判斷模型是否不支援 `off`（`ThinkingLevel.MINIMAL`），例如 Gemini 3.8 / 4 系列（非 flash-lite）。"""
+        if provider_type != "gemini":
+            return False
+        m = model_id.strip().lower()
+        if m.startswith("models/"):
+            m = m[7:]
+        if not (m.startswith("gemini-3") or m.startswith("gemini-4")):
+            return False
+        return "flash-lite" not in m
+
+    async def _sanitize_unsupported_off_thinking(self) -> None:
+        """將既有資料庫中不支援 `off` 的 Gemini 3.x/4.x 設定檔與路由槽位自動修正為 `low`，避免 400 INVALID_ARGUMENT。"""
+        conn = self._db.connection
+        cur = await conn.execute("SELECT id, provider_type, model_id, thinking_level FROM llm_profiles")
+        prof_rows = await cur.fetchall()
+        disallowed_pids: set[str] = set()
+        now = _local_now_iso()
+        changed = False
+        for r in prof_rows:
+            pid = str(r["id"])
+            if self._model_disallows_off_thinking(str(r["provider_type"]), str(r["model_id"])):
+                disallowed_pids.add(pid)
+                if str(r["thinking_level"] or "").strip().lower() == "off":
+                    await conn.execute(
+                        "UPDATE llm_profiles SET thinking_level = 'low', updated_at = ? WHERE id = ?",
+                        (now, pid),
+                    )
+                    changed = True
+
+        if disallowed_pids:
+            rcur = await conn.execute("SELECT slot, profile_id, thinking_level FROM llm_routing")
+            for rr in await rcur.fetchall():
+                if (
+                    str(rr["profile_id"]) in disallowed_pids
+                    and str(rr["thinking_level"] or "").strip().lower() == "off"
+                ):
+                    await conn.execute(
+                        "UPDATE llm_routing SET thinking_level = 'low', updated_at = ? WHERE slot = ?",
+                        (now, str(rr["slot"])),
+                    )
+                    changed = True
+        if changed:
+            await conn.commit()
 
     async def recalculate_zero_cost_logs(self, *, profile_id: str | None = None) -> int:
         """重算既有 `estimated_cost_usd = 0` 且有實際 Token 消耗的歷史呼叫紀錄。
@@ -1405,14 +1512,13 @@ class LLMRouter:
                 raise LLMProviderError(
                     f"模型 '{profile.id}' 參考的金鑰變數 '{profile.api_key_ref}' 尚未設定（請檢查 .env.secrets）"
                 )
-            # 思考程度已統一移至功能槽位路由控制（透過 options.thinking_level 動態套用），
-            # Provider 本身不鎖死 Profile 層級 thinking_level / thinking_budget
+            # Profile 可設基礎 thinking_level（當槽位選 default 時生效）；槽位有具體設定時優先覆寫
             return GeminiProvider(
                 api_key=api_key,
                 model=profile.model_id,
                 default_temperature=self._settings.llm_temperature,
                 thinking_budget=None,
-                thinking_level=None,
+                thinking_level=profile.thinking_level,
                 service_tier=profile.service_tier,
             )
 
@@ -1429,7 +1535,7 @@ class LLMRouter:
                 default_temperature=self._settings.llm_temperature,
                 supports_image=self._settings.openai_supports_image,
                 supports_audio=self._settings.openai_supports_audio,
-                thinking_level=None,
+                thinking_level=profile.thinking_level,
                 service_tier=profile.service_tier,
             )
 
@@ -1510,7 +1616,7 @@ class LLMRouter:
         return snap.profiles.get(route.profile_id)
 
     def resolve_slot_profiles(self, slot: str) -> tuple[LLMProfile | None, LLMProfile | None]:
-        """查詢指定槽位目前綁定的 `(主模型, 回退模型)`（供 `GeminiWebSearchClient` 等使用）。"""
+        """查詢指定槽位目前綁定的 `(主模型, 回退模型)`（供整理層與工具使用）。"""
         snap = self._snapshot
         route = snap.routing.get(slot)
         if route is None:
@@ -1518,6 +1624,69 @@ class LLMRouter:
         primary = snap.profiles.get(route.profile_id)
         fallback = snap.profiles.get(route.fallback_profile_id) if route.fallback_profile_id else None
         return primary, fallback
+
+    def resolve_gemini_grounding_profiles(
+        self,
+        *,
+        preferred_profile_id: str | None = None,
+    ) -> tuple[LLMProfile | None, LLMProfile | None, str]:
+        """獨立解析可供 Gemini Google Search Grounding / URL Context 備援使用的
+        `(主 Gemini Profile, 備援 Gemini Profile, api_key)`。
+
+        與 `web_search` 整理槽位完全解耦：即使使用者把 `web_search` 槽位熱切換為
+        DeepSeek / OpenAI-compat 模型，本方法仍能正確找出可用的 Gemini 設定檔與金鑰。
+        """
+        snap = self._snapshot
+        candidates: list[tuple[LLMProfile, str]] = []
+        seen_ids: set[str] = set()
+
+        def _try_add(prof: LLMProfile | None) -> None:
+            if prof is None or prof.id in seen_ids:
+                return
+            if not prof.is_enabled or prof.provider_type != "gemini":
+                return
+            key = self.resolve_api_key(prof.api_key_ref)
+            if not key:
+                return
+            seen_ids.add(prof.id)
+            candidates.append((prof, key))
+
+        # 1. 最高優先：明確指定的備援設定檔 ID（例如 WEB_SEARCH_GROUNDING_PROFILE_ID）
+        pref_id = (preferred_profile_id or "").strip()
+        if pref_id:
+            _try_add(snap.profiles.get(pref_id))
+
+        # 2. 次優先：若 web_search 槽位主／備模型剛好是 Gemini，優先沿用
+        ws_primary, ws_fallback = self.resolve_slot_profiles("web_search")
+        _try_add(ws_primary)
+        _try_add(ws_fallback)
+
+        # 3. 獨立掃描所有已啟用且有有效金鑰的 Gemini 設定檔（偏好 flash-lite > flash > 其他）
+        def _gemini_priority(prof: LLMProfile) -> tuple[int, str]:
+            mid = prof.model_id.lower()
+            if "flash-lite" in mid:
+                return (0, prof.id)
+            if "flash" in mid:
+                return (1, prof.id)
+            return (2, prof.id)
+
+        other_geminis = sorted(
+            (p for p in snap.profiles.values() if p.is_enabled and p.provider_type == "gemini"),
+            key=_gemini_priority,
+        )
+        for prof in other_geminis:
+            _try_add(prof)
+
+        if not candidates:
+            return None, None, ""
+
+        primary_prof, primary_key = candidates[0]
+        fallback_prof: LLMProfile | None = None
+        for prof, _key in candidates[1:]:
+            if prof.model_id != primary_prof.model_id:
+                fallback_prof = prof
+                break
+        return primary_prof, fallback_prof, primary_key
 
     def _acquire_slot_entries(self, slot: str) -> tuple[_ManagedProvider, _ManagedProvider | None, str]:
         """原子讀取快照並遞增引用計數，同時回傳該槽位專屬思考程度 `thinking_level`。"""
@@ -1598,8 +1767,8 @@ class LLMRouter:
         rows = await cursor.fetchall()
         out: dict[str, RoutingEntry] = {}
         for r in rows:
-            raw_tl = str(r["thinking_level"] or "off").strip().lower()
-            tl = raw_tl if raw_tl in VALID_THINKING_LEVELS else "off"
+            raw_tl = str(r["thinking_level"] or "low").strip().lower()
+            tl = raw_tl if raw_tl in VALID_THINKING_LEVELS else "low"
             out[str(r["slot"])] = RoutingEntry(
                 slot=str(r["slot"]),
                 profile_id=str(r["profile_id"]),
@@ -1639,7 +1808,7 @@ class LLMRouter:
                     "slot": slot,
                     "profile_id": None,
                     "fallback_profile_id": None,
-                    "thinking_level": "off",
+                    "thinking_level": "low",
                     "updated_at": None,
                 }
         return out
@@ -1672,7 +1841,9 @@ class LLMRouter:
             base_url = None
         if payload.thinking_budget is not None and payload.thinking_budget < 0:
             raise LLMOpsError(code="INVALID_PAYLOAD", message="thinking_budget 不可小於 0。", status_code=400)
-        thinking_level = normalize_thinking_level(payload.thinking_level, default="default")
+        thinking_level = normalize_thinking_level(payload.thinking_level, default="low")
+        if thinking_level == "off" and self._model_disallows_off_thinking(provider_type, model_id):
+            thinking_level = "low"
         service_tier = normalize_service_tier(payload.service_tier)
         if (
             payload.input_price_per_1m < 0
@@ -1786,12 +1957,6 @@ class LLMRouter:
                 message=f"模型設定檔 '{pid}' 目前已停用，無法綁定至槽位 '{cleaned_slot}'。",
                 status_code=400,
             )
-        if cleaned_slot == "web_search" and profile.provider_type != "gemini":
-            raise LLMOpsError(
-                code="INVALID_WEB_SEARCH_PROVIDER",
-                message=f"web_search 槽位僅支援 Gemini 原生搜尋模型，無法綁定 '{pid}'（{profile.provider_type}）。",
-                status_code=400,
-            )
 
         fb_id = fallback_profile_id.strip() if fallback_profile_id and fallback_profile_id.strip() else None
         if fb_id is not None:
@@ -1807,20 +1972,16 @@ class LLMRouter:
                         message=f"回退模型設定檔 '{fb_id}' 目前已停用。",
                         status_code=400,
                     )
-                if cleaned_slot == "web_search" and fb_profile.provider_type != "gemini":
-                    raise LLMOpsError(
-                        code="INVALID_WEB_SEARCH_PROVIDER",
-                        message=f"web_search 槽位的回退模型亦僅支援 Gemini，無法綁定 '{fb_id}'（{fb_profile.provider_type}）。",
-                        status_code=400,
-                    )
 
         existing_route = self._snapshot.routing.get(cleaned_slot)
         if thinking_level is not None:
-            resolved_tl = normalize_thinking_level(thinking_level, default="off")
+            resolved_tl = normalize_thinking_level(thinking_level, default="low")
         elif existing_route is not None:
             resolved_tl = existing_route.thinking_level
         else:
-            resolved_tl = "off"
+            resolved_tl = "low"
+        if resolved_tl == "off" and self._model_disallows_off_thinking(profile.provider_type, profile.model_id):
+            resolved_tl = "low"
 
         now = _local_now_iso()
         conn = self._db.connection

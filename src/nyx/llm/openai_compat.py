@@ -79,6 +79,10 @@ class OpenAICompatibleProvider(BaseLLMProvider):
     def model_name(self) -> str:
         return self._model
 
+    @property
+    def service_tier(self) -> str:
+        return self._service_tier
+
     def _convert_part(self, part: ContentPart) -> dict[str, Any]:
         """將內部 ContentPart 轉換為 OpenAI Chat Completions content block。
 

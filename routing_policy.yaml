@@ -1,0 +1,88 @@
+# Nyx AgentHost 三層宣告式路由規則（v2 定案版）
+# 第 1 層：硬規則與覆寫（0 Token，攔截 ~70% 任務）
+# 第 2 層：極輕量意圖分類（僅處理模糊自然語言，走 LLMRouter 背景小模型）
+# 第 3 層：執行中動態升級（Pi -> AGY）與降級（AGY 429/額度耗盡 -> Pi）
+
+version: "2.0"
+
+manual_prefixes:
+  pi: "/pi"
+  agy: "/agy"
+
+deterministic_keywords:
+  - "wol"
+  - "喚醒電腦"
+  - "tts 開關"
+  - "啟動 genie"
+  - "停止 genie"
+  - "重啟容器"
+  - "auto-heal"
+  - "auto_heal"
+  - "l1 重啟"
+  - "l2 更新"
+  - "diun"
+
+heavy_agy_keywords:
+  - "熔斷鎖死"
+  - "zfs 降級"
+  - "degraded"
+  - "保護名單異常"
+  - "跨多檔案"
+  - "專案重構"
+  - "git diff"
+  - "網路路由異常"
+  - "crashloop"
+  - "oomkilled"
+
+browser_keywords:
+  - "playwright"
+  - "novnc"
+  - "網頁登入"
+  - "瀏覽器登入"
+  - "操控瀏覽器"
+  - "開啟瀏覽器"
+  - "用瀏覽器"
+  - "點按鈕"
+  - "結帳"
+
+light_pi_keywords:
+  - "zfs list"
+  - "zpool status"
+  - "docker stats"
+  - "logs"
+  - "日誌摘要"
+  - "系統盤點"
+  - "郵件整理"
+  - "文章重點"
+  - "文字分類"
+
+skill_dev_keywords:
+  - "mcp-tool-dev"
+  - "mcp tool"
+  - "技能工廠"
+  - "寫爬蟲"
+  - "開發工具"
+  - "開發一個"
+  - "staging"
+  - "sandbox_skills/staging"
+  - "/exports/skills"
+
+escalation:
+  max_pi_tool_rounds: 5
+  max_sandbox_test_failures: 2
+
+degradation:
+  agy_fallback_error_markers:
+    - "429"
+    - "rate limit"
+    - "quota"
+    - "exhausted"
+    - "401"
+    - "unauthorized"
+    - "auth expired"
+    - "token expired"
+
+skills:
+  nas_diagnostics: ".agents/skills/nas-diagnostics/SKILL.md"
+  docker_update_review: ".agents/skills/docker-update-review/SKILL.md"
+  mcp_tool_dev: ".agents/skills/mcp-tool-dev/SKILL.md"

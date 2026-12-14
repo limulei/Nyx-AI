@@ -30,6 +30,8 @@ from nyx.agent.models import (
     ProjectBriefForChat,
     ProjectStatus,
     TERMINAL_JOB_STATUSES,
+    compute_project_dynamic_state,
+    compute_project_lifecycle,
     get_project_status_label_zh,
 )
 
@@ -78,8 +80,6 @@ class AgentStore:
 
     @staticmethod
     def _row_to_project(row: aiosqlite.Row) -> AgentProject:
-        raw_panes = _safe_json_loads(row["active_panes_json"])
-        active_panes = {str(k): str(v) for k, v in raw_panes.items() if v}
         return AgentProject(
             id=int(row["id"]),
             title=str(row["title"]),
@@ -90,12 +90,6 @@ class AgentStore:
                 if row["source_character_id"] is not None
                 else None
             ),
-            herdr_workspace_id=(
-                str(row["herdr_workspace_id"])
-                if row["herdr_workspace_id"] is not None
-                else None
-            ),
-            active_panes=active_panes,
             tech_summary=str(row["tech_summary"] or ""),
             brief_for_chat=str(row["brief_for_chat"] or ""),
             summarized_up_to_id=int(row["summarized_up_to_id"] or 0),
@@ -167,7 +161,7 @@ class AgentStore:
         source_character_id: str | None = None,
         brief_for_chat: str = "",
     ) -> AgentProject:
-        """建立新的 Agent 項目聊天室（預設狀態為 `active`）。"""
+        """建立新的 Agent 項目聊天室（預設狀態為 `open`）。"""
         cleaned_title = title.strip()
         if not cleaned_title:
             raise ValueError("項目標題不可為空白")
@@ -183,11 +177,10 @@ class AgentStore:
             """
             INSERT INTO agent_projects (
                 title, status, cwd, source_character_id,
-                herdr_workspace_id, active_panes_json,
                 tech_summary, brief_for_chat, summarized_up_to_id,
                 last_active_at, created_at, updated_at
             )
-            VALUES (?, 'active', ?, ?, NULL, '{}', '', ?, 0, ?, ?, ?)
+            VALUES (?, 'open', ?, ?, '', ?, 0, ?, ?, ?)
             """,
             (
                 cleaned_title,
@@ -212,7 +205,41 @@ class AgentStore:
             (project_id,),
         ) as cur:
             row = await cur.fetchone()
-            return self._row_to_project(row) if row is not None else None
+            if row is None:
+                return None
+            project = self._row_to_project(row)
+        attached = await self._attach_dynamic_states([project])
+        return attached[0]
+
+    async def _attach_dynamic_states(self, projects: list[AgentProject]) -> list[AgentProject]:
+        """批次由每個項目的最新一筆 agent_jobs 即時計算 dynamic_state。"""
+        if not projects:
+            return projects
+        ids = [p.id for p in projects]
+        placeholders = ",".join("?" for _ in ids)
+        sql = f"""
+            SELECT j.project_id, j.status
+            FROM agent_jobs j
+            INNER JOIN (
+                SELECT project_id, MAX(id) AS max_id
+                FROM agent_jobs
+                WHERE project_id IN ({placeholders})
+                GROUP BY project_id
+            ) latest ON j.id = latest.max_id
+        """
+        latest_by_project: dict[int, str] = {}
+        async with self._conn.execute(sql, tuple(ids)) as cur:
+            rows = await cur.fetchall()
+            for r in rows:
+                latest_by_project[int(r["project_id"])] = str(r["status"])
+        return [
+            p.model_copy(
+                update={
+                    "dynamic_state": compute_project_dynamic_state(latest_by_project.get(p.id))
+                }
+            )
+            for p in projects
+        ]
 
     async def list_projects(
         self,
@@ -223,14 +250,15 @@ class AgentStore:
         """列出項目清單（可依狀態篩選，依最後活躍時間由新到舊排序）。"""
         safe_limit = max(1, min(int(limit), 200))
         if statuses:
-            placeholders = ",".join("?" for _ in statuses)
+            normalized_statuses = list(dict.fromkeys(compute_project_lifecycle(str(s)) for s in statuses))
+            placeholders = ",".join("?" for _ in normalized_statuses)
             sql = f"""
                 SELECT * FROM agent_projects
                 WHERE status IN ({placeholders})
                 ORDER BY last_active_at DESC, id DESC
                 LIMIT ?
             """
-            params: tuple[Any, ...] = (*statuses, safe_limit)
+            params: tuple[Any, ...] = (*normalized_statuses, safe_limit)
         else:
             sql = """
                 SELECT * FROM agent_projects
@@ -241,7 +269,8 @@ class AgentStore:
 
         async with self._conn.execute(sql, params) as cur:
             rows = await cur.fetchall()
-            return [self._row_to_project(row) for row in rows]
+            projects = [self._row_to_project(row) for row in rows]
+        return await self._attach_dynamic_states(projects)
 
     async def update_project(
         self,
@@ -249,11 +278,9 @@ class AgentStore:
         *,
         title: str | None = None,
         status: ProjectStatus | None = None,
-        herdr_workspace_id: str | None = _UNSET,
-        active_panes: dict[str, str] | None = _UNSET,
         touch_active: bool = False,
     ) -> AgentProject | None:
-        """更新項目基本資訊、狀態或 Herdr Workspace 綁定。"""
+        """更新項目基本資訊與生命週期狀態（open / archived）。"""
         existing = await self.get_project(project_id)
         if existing is None:
             return None
@@ -266,16 +293,10 @@ class AgentStore:
                 raise ValueError("項目標題不可為空白")
             new_title = cleaned
 
-        new_status = status if status is not None else existing.status
-        new_ws = (
-            existing.herdr_workspace_id
-            if herdr_workspace_id is _UNSET
-            else herdr_workspace_id
-        )
-        new_panes = (
-            existing.active_panes
-            if active_panes is _UNSET
-            else dict(active_panes or {})
+        new_status = (
+            compute_project_lifecycle(str(status))
+            if status is not None
+            else existing.status
         )
         new_last_active = now if touch_active else existing.last_active_at
 
@@ -284,8 +305,6 @@ class AgentStore:
             UPDATE agent_projects
             SET title = ?,
                 status = ?,
-                herdr_workspace_id = ?,
-                active_panes_json = ?,
                 last_active_at = ?,
                 updated_at = ?
             WHERE id = ?
@@ -293,8 +312,6 @@ class AgentStore:
             (
                 new_title,
                 new_status,
-                new_ws,
-                _safe_json_dumps(new_panes),
                 new_last_active,
                 now,
                 project_id,
@@ -303,73 +320,34 @@ class AgentStore:
         await self._conn.commit()
         return await self.get_project(project_id)
 
+    async def delete_project(self, project_id: int) -> bool:
+        """刪除指定 Agent 項目（透過外鍵 ON DELETE CASCADE 一併清除其訊息與派工紀錄）。"""
+        cur = await self._conn.execute(
+            "DELETE FROM agent_projects WHERE id = ?",
+            (project_id,),
+        )
+        await self._conn.commit()
+        return cur.rowcount > 0
+
     async def touch_project_active(
         self,
         project_id: int,
         *,
         reopen_if_finished: bool = False,
     ) -> AgentProject | None:
-        """刷新項目最後活躍時間；若為 `completed`/`failed` 且開啟自動重開則轉回 `active`。"""
+        """刷新項目最後活躍時間（狀態維持 open / archived 二元模型）。"""
         existing = await self.get_project(project_id)
         if existing is None:
             return None
 
         new_status = existing.status
-        if reopen_if_finished and existing.status in ("completed", "failed"):
-            new_status = "active"
+        if reopen_if_finished and existing.status != "archived":
+            new_status = "open"
         return await self.update_project(
             project_id,
             status=new_status,
             touch_active=True,
         )
-
-    async def set_workspace_binding(
-        self,
-        project_id: int,
-        *,
-        workspace_id: str | None,
-        active_panes: dict[str, str] | None = None,
-    ) -> AgentProject | None:
-        """綁定或更新項目對應之 Herdr Workspace 與活 pane 清單。"""
-        return await self.update_project(
-            project_id,
-            herdr_workspace_id=workspace_id,
-            active_panes=active_panes if active_panes is not None else _UNSET,
-            touch_active=True,
-        )
-
-    async def clear_workspace_binding(self, project_id: int) -> AgentProject | None:
-        """清除項目的 Herdr Workspace 與 pane 綁定（用於閒置回收或封存）。"""
-        return await self.update_project(
-            project_id,
-            herdr_workspace_id=None,
-            active_panes={},
-            touch_active=False,
-        )
-
-    async def list_idle_workspace_projects(
-        self,
-        *,
-        idle_before_iso: str,
-    ) -> list[AgentProject]:
-        """查詢已綁定 Workspace、超過閒置門檻且無進行中／待審任務的項目（供自動回收）。"""
-        async with self._conn.execute(
-            """
-            SELECT p.* FROM agent_projects p
-            WHERE p.herdr_workspace_id IS NOT NULL
-              AND p.herdr_workspace_id != ''
-              AND p.last_active_at < ?
-              AND NOT EXISTS (
-                  SELECT 1 FROM agent_jobs j
-                  WHERE j.project_id = p.id
-                    AND j.status IN ('queued', 'running', 'blocked', 'awaiting_approval')
-              )
-            ORDER BY p.last_active_at ASC, p.id ASC
-            """,
-            (idle_before_iso,),
-        ) as cur:
-            rows = await cur.fetchall()
-            return [self._row_to_project(row) for row in rows]
 
     async def update_project_summaries(
         self,
@@ -407,35 +385,15 @@ class AgentStore:
         self,
         project_id: int,
     ) -> AgentProject | None:
-        """依關聯任務狀態自動同步項目狀態（`waiting_approval` ↔ `active`）。"""
+        """同步項目活躍時間並回傳含最新 `dynamic_state` 之項目（不再覆寫二元生命週期 status）。"""
         project = await self.get_project(project_id)
         if project is None or project.status == "archived":
             return project
-
-        async with self._conn.execute(
-            """
-            SELECT COUNT(*) AS cnt FROM agent_jobs
-            WHERE project_id = ?
-              AND status IN ('awaiting_approval', 'blocked')
-            """,
-            (project_id,),
-        ) as cur:
-            row = await cur.fetchone()
-            pending_count = int(row["cnt"]) if row is not None else 0
-
-        if pending_count > 0 and project.status != "waiting_approval":
-            return await self.update_project(
-                project_id,
-                status="waiting_approval",
-                touch_active=True,
-            )
-        if pending_count == 0 and project.status == "waiting_approval":
-            return await self.update_project(
-                project_id,
-                status="active",
-                touch_active=True,
-            )
-        return project
+        return await self.update_project(
+            project_id,
+            status="open",
+            touch_active=True,
+        )
 
     async def list_projects_brief_for_chat(
         self,
@@ -709,11 +667,12 @@ class AgentStore:
             return [self._row_to_job(r) for r in rows]
 
     async def list_pollable_jobs(self) -> list[AgentJob]:
-        """列出所有正在執行或阻塞且綁定有 `pane_id` 的任務（供背景輪詢器偵測狀態）。"""
+        """列出所有正在執行或阻塞的任務（排除 ops_bridge 結構化任務）。"""
         async with self._conn.execute(
             """
             SELECT * FROM agent_jobs
             WHERE status IN ('running', 'blocked')
+              AND engine != 'ops_bridge'
               AND pane_id IS NOT NULL
               AND pane_id != ''
             ORDER BY id ASC

@@ -407,7 +407,13 @@ def test_tts_factory_and_status_capabilities_fallback_fields(tmp_path: Path) -> 
     assert isinstance(create_tts_provider(Settings(tts_enabled=False, **base_kwargs)), DisabledTTSProvider)
     assert isinstance(
         create_tts_provider(
-            Settings(tts_enabled=True, tts_provider="genie", tts_base_url="http://127.0.0.1:8810", **base_kwargs)
+            Settings(
+                tts_enabled=True,
+                tts_provider="genie",
+                tts_fallback_provider="disabled",
+                tts_base_url="http://127.0.0.1:8810",
+                **base_kwargs,
+            )
         ),
         TTSClient,
     )
@@ -416,6 +422,7 @@ def test_tts_factory_and_status_capabilities_fallback_fields(tmp_path: Path) -> 
             Settings(
                 tts_enabled=True,
                 tts_provider="openai_compat",
+                tts_fallback_provider="disabled",
                 tts_base_url="http://127.0.0.1:8880/v1",
                 **base_kwargs,
             )

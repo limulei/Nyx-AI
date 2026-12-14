@@ -1,0 +1,25 @@
+# crazymax/diun 輕量映像更新偵測側車範本（僅負責偵測並以 Webhook 直接推送至 Nyx 集中管理）
+# 注意：容器映像更新仍需經 Nyx 網頁審批後由宿主機 nyx-ops-bridge 執行；DIUN 僅唯讀掛載 docker.sock 偵測映像雜湊。
+services:
+  diun:
+    image: crazymax/diun:latest
+    container_name: nyx-diun
+    restart: unless-stopped
+    command: serve
+    environment:
+      - TZ=Asia/Taipei
+      - DIUN_WATCH_WORKERS=4
+      - DIUN_WATCH_SCHEDULE=0 */6 * * *
+      - DIUN_PROVIDERS_DOCKER=true
+      - DIUN_PROVIDERS_DOCKER_WATCHBYDEFAULT=false
+      - DIUN_NOTIF_WEBHOOK_ENDPOINT=http://nyx:8000/api/ops/diun/webhook
+      - DIUN_NOTIF_WEBHOOK_METHOD=POST
+      - DIUN_NOTIF_WEBHOOK_HEADERS_CONTENT-TYPE=application/json
+      # 若於 Nyx .env.secrets 設定 DIUN_WEBHOOK_TOKEN，請取消註解並填入對應 Authorization 標頭
+      # - DIUN_NOTIF_WEBHOOK_HEADERS_AUTHORIZATION=Bearer ${DIUN_WEBHOOK_TOKEN}
+    volumes:
+      - ./diun-data:/data
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks:
+      - default
+    mem_limit: 64m

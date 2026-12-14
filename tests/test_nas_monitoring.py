@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+import pytest
 from fastapi.testclient import TestClient
 
 from nyx.config import Settings
@@ -289,8 +290,10 @@ def test_web_app_mounts_nas_tools_and_debug_endpoint(tmp_path: Path) -> None:
     with TestClient(app) as client:
         container = app.state.nyx
         assert container.tool_registry is not None
-        for tool_name in ("get_nas_health", "get_docker_status", "get_nas_storage_and_jobs"):
-            assert tool_name in container.tool_registry
+        # v2 Phase 1：主 Agent 固定 5 支入口，NAS 監控已下沉至 delegate_to_agent_host
+        assert "delegate_to_agent_host" in container.tool_registry
+        assert len(container.tool_registry.list_tools()) == 5
+        assert "get_nas_health" not in container.tool_registry
 
         res = client.get("/api/debug/nas")
         assert res.status_code == 200
@@ -324,3 +327,77 @@ def test_host_health_collector_prunes_history_at_336_entries() -> None:
     # 最舊的 0~13 應已自動刪除，僅保留最新 14~349
     assert history[0]["seq"] == 14
     assert history[-1]["seq"] == 349
+
+
+@pytest.mark.asyncio
+async def test_nas_monitor_service_prefers_ops_bridge_for_docker_and_host_health() -> None:
+    """驗證無 nyx-docker-proxy 與無 host_health.json 時，NASMonitorService 統一透過 ops_bridge 完成查詢且絕不洩漏 Env。"""
+    fixed_now = datetime(2026, 12, 13, 12, 0, 0, tzinfo=UTC)
+
+    class _FakeOpsBridge:
+        is_configured = True
+
+        async def docker_list_containers(self) -> dict[str, Any]:
+            return {
+                "containers": [
+                    {
+                        "id": "111",
+                        "name": "nyx",
+                        "image": "nyx:latest",
+                        "state": "running",
+                        "status": "Up 3 hours (healthy)",
+                        "health": "healthy",
+                        "running": True,
+                        "Env": ["GEMINI_API_KEY=should_not_leak"],
+                    },
+                    {
+                        "id": "222",
+                        "name": "suwayomi",
+                        "image": "ghcr.io/suwayomi/tachidesk:latest",
+                        "state": "running",
+                        "status": "Up 1 hour",
+                        "health": "none",
+                        "running": True,
+                    },
+                ]
+            }
+
+        async def host_health(self, *, force: bool = False) -> dict[str, Any]:
+            return {
+                "generated_at": "2026-12-13T11:55:00+00:00",
+                "max_history_entries": 336,
+                "zfs": {"pool": "tank", "state": "ONLINE", "vdevs": []},
+                "sanoid": {
+                    "total_snapshots": 50,
+                    "datasets": [
+                        {"dataset": "tank/photos", "latest_snapshot": "autosnap_1", "latest_created_at": "2026-12-13T11:30:00+00:00"}
+                    ],
+                },
+                "services": {"smartd.service": "active", "sanoid.timer": "active"},
+                "smartd_warnings": [],
+                "smartd_journal_accessible": True,
+                "history": [{"generated_at": "2026-12-13T11:55:00+00:00", "zfs_state": "ONLINE"}],
+            }
+
+    monitor = NASMonitorService(
+        docker_proxy_url="",
+        host_health_path=None,
+        ops_bridge=_FakeOpsBridge(),
+        clock=lambda: fixed_now,
+    )
+    docker_res = await monitor.get_docker_status()
+    assert docker_res["available"] is True
+    assert docker_res["summary"]["total"] == 2
+    assert docker_res["summary"]["running"] == 2
+    assert "should_not_leak" not in str(docker_res)
+
+    single_res = await monitor.get_docker_status(container_name="suwayomi")
+    assert single_res["available"] is True
+    assert len(single_res["matched"]) == 1
+    assert single_res["matched"][0]["name"] == "suwayomi"
+
+    hh_res = await monitor.get_nas_storage_and_jobs()
+    assert hh_res["available"] is True
+    assert hh_res["status"] == "healthy"
+    assert hh_res["zfs"]["state"] == "ONLINE"
+    assert hh_res["services"]["smartd.service"] == "active"

@@ -1,0 +1,47 @@
+# Phase 3 極簡技能工廠（方案 C：單一常駐唯讀 FastMCP Runner）
+# 工具由宿主機 AGY CLI 開發並寫入 staging/，經 AST 靜態掃描與人工審核轉正至 published/ 後，由本容器熱插拔唯讀執行。
+services:
+  # 唯一工具出口：常駐唯讀 FastMCP Runner 容器（僅掛載 published:ro，走 streamable-http stateless）
+  nyx-skill-mcp-runner:
+    build:
+      context: .
+      dockerfile: Dockerfile.mcp-runner
+    image: nyx-skill-mcp-runner:latest
+    container_name: nyx-skill-mcp-runner
+    restart: unless-stopped
+    user: "1000:1000"
+    mem_limit: 256m
+    cpus: "1.0"
+    pids_limit: 64
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    tmpfs:
+      - /tmp:rw,nosuid,size=64m
+    environment:
+      - HOME=/tmp
+      - NYX_SKILLS_EXPORT_ROOT=/exports/skills
+      - MCP_HOST=0.0.0.0
+      - MCP_PORT=8765
+      - PYTHONPATH=/app/src
+    volumes:
+      - ../../src:/app/src:ro
+      - ./mcp_skills_server.py:/app/mcp_skills_server.py:ro
+      - ${SANDBOX_SKILLS_PUBLISHED_DIR:-./exports/skills/published}:/exports/skills/published:ro
+    command: ["python3", "/app/mcp_skills_server.py"]
+    networks:
+      - sandbox_internal
+      - mcp_egress
+
+  # [Phase 4 預留] nyx-playwright-novnc（xtr-dev/mcp-playwright-novnc，按需啟停，mem_limit: 768m，shm_size: 256m）
+  # 本階段暫不建置，僅預留 sandbox_internal 隔離網與 Host Ops Bridge 按需啟停介面。
+
+networks:
+  # 與主線 docker-compose.yml 共用之內部隔離網（確保 nyx <-> nyx-skill-mcp-runner 連通）
+  sandbox_internal:
+    name: nyx_sandbox_internal
+    external: true
+  mcp_egress:
+    driver: bridge

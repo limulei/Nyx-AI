@@ -56,22 +56,29 @@ DEFAULT_SEGMENT_DURATION_SECONDS: int = 3600
 NEW_AUTO_EN_CUTOFF_DATE: str = "20260204"
 # Whisper 極短鬼打牆重複句時長門檻（秒）
 WHISPER_SHORT_DUPLICATE_MAX_SECONDS: float = 0.3
-# 字級時間軸重組器門檻（防日文快節奏／合成語音多句黏成一坨）
-WORD_REGROUP_HARD_GAP_SECONDS: float = 0.55
-WORD_REGROUP_SOFT_GAP_SECONDS: float = 0.30
-WORD_REGROUP_SOFT_GAP_MIN_CHARS: int = 10
-WORD_REGROUP_SOFT_GAP_MIN_WORDS: int = 6
-WORD_REGROUP_COMMA_MIN_CHARS: int = 12
-WORD_REGROUP_COMMA_MIN_WORDS: int = 8
-WORD_REGROUP_MAX_CHARS: int = 22
-WORD_REGROUP_MAX_WORDS: int = 14
-WORD_REGROUP_MAX_DURATION_SECONDS: float = 5.5
-# 翻譯後單條繁體中文譯文防爆行上限
+# 字級校準與超長 segment 安全切分門檻（語意優先，嚴禁從詞中間硬切）
+SEGMENT_SPLIT_MAX_CHARS: int = 32
+SEGMENT_SPLIT_MAX_DURATION_SECONDS: float = 5.5
+SEGMENT_SAFE_PAUSE_SECONDS: float = 0.50
+SEGMENT_COMMA_MIN_SIDE_CHARS: int = 6
+# 保留既有常數別名維持相容
+WORD_REGROUP_MAX_CHARS: int = SEGMENT_SPLIT_MAX_CHARS
+WORD_REGROUP_MAX_WORDS: int = 18
+WORD_REGROUP_MAX_DURATION_SECONDS: float = SEGMENT_SPLIT_MAX_DURATION_SECONDS
+# 翻譯後單條繁體中文譯文防爆行上限（僅於標點或空白處拆分，無則保留原句不硬切）
 TRANSLATED_CUE_MAX_CHARS: int = 28
 # 相鄰字幕重疊修剪緩衝（秒）
 CUE_OVERLAP_TRIM_GAP_SECONDS: float = 0.05
-# 批次翻譯每批句數（規格建議 30～50 句）
-DEFAULT_TRANSLATION_BATCH_SIZE: int = 40
+# 批次翻譯每批句數（放大批次至 80～100 句以大幅減少往返次數與前綴重複）
+DEFAULT_TRANSLATION_BATCH_SIZE: int = 90
+# 並發翻譯上限（Semaphore）
+DEFAULT_TRANSLATION_CONCURRENCY: int = 4
+# 軌道 B（隱式 Prompt Cache 兩波並發）靜態前綴 Token 區間：
+# 下限 4,500 確保穩跨 Gemini 3.x 4,096 門檻；上限 15,000 避免超長片 Miss 反虧與定位失準
+IMPLICIT_CACHE_MIN_PREFIX_TOKENS: int = 4500
+IMPLICIT_CACHE_MAX_PREFIX_TOKENS: int = 15000
+# Wave 2 首尾句定位錨點字數
+ANCHOR_PREVIEW_CHARS: int = 15
 # 影片簡介注入翻譯 Prompt 之截斷上限
 DEFAULT_DESCRIPTION_MAX_CHARS: int = 500
 
@@ -615,33 +622,20 @@ def _join_word_tokens(tokens: Sequence[WordToken]) -> str:
     return " ".join(out.split()).strip()
 
 
-def _split_buffer_at_max_gap(buf: Sequence[WordToken]) -> tuple[list[WordToken], list[WordToken]]:
-    """在字級緩衝區內尋找最大字間停頓點（max gap）切分為前後兩段，嚴禁產生超長巨型字幕。"""
-    if len(buf) <= 1:
-        return list(buf), []
-    best_idx = -1
-    best_gap = -1.0
-    mid = len(buf) / 2.0
-    best_dist = float("inf")
-    for idx in range(1, len(buf)):
-        gap = max(0.0, buf[idx].start_seconds - buf[idx - 1].end_seconds)
-        dist = abs(idx - mid)
-        if gap > best_gap + 1e-6 or (abs(gap - best_gap) <= 1e-6 and dist < best_dist):
-            best_gap = gap
-            best_idx = idx
-            best_dist = dist
-    if best_idx <= 0 or best_idx >= len(buf):
-        best_idx = max(1, len(buf) // 2)
-    return list(buf[:best_idx]), list(buf[best_idx:])
+def _compact_char_count(text: str) -> int:
+    """計算去除空白後的字元數（供中日文語意切分門檻判斷）。"""
+    return len(re.sub(r"\s+", "", text or ""))
 
 
 def _find_text_split_index(
     text: str,
     *,
     preferred_punct: frozenset[str] = _ZH_SPLIT_PUNCT,
-) -> int:
-    """在最接近字串中點的標點或空白處尋找切分索引；若皆無則回傳安全中點。"""
+) -> int | None:
+    """在最接近字串中點的標點或空白處尋找安全切分索引；若皆無則回傳 None（嚴禁無標點硬切）。"""
     n = len(text)
+    if n < 4:
+        return None
     mid = n // 2
     # 1. 優先尋找最接近中點的中文／通用標點（切在標點之後）
     best_pos = -1
@@ -671,8 +665,122 @@ def _find_text_split_index(
     if best_pos > 0:
         return best_pos
 
-    # 3. 無標點亦無空白：直接於中點切分
-    return max(1, min(n - 1, mid))
+    # 3. 嚴禁使用 len(text) // 2 硬切字元（避免把「硬碟」等完整詞彙劈成兩半）
+    return None
+
+
+def _find_safe_segment_text_split_index(
+    text: str,
+    *,
+    min_comma_side_chars: int = SEGMENT_COMMA_MIN_SIDE_CHARS,
+) -> int | None:
+    """在純文字 segment 內尋找安全切點：僅允許句末標點，或左右兩段皆 >= 6 字的逗號／頓號。"""
+    n = len(text)
+    if n < 4:
+        return None
+    mid = n / 2.0
+
+    # 優先級 1：句末標點（`。？！.?!`）
+    best_end_pos = -1
+    best_end_dist = float("inf")
+    for idx, ch in enumerate(text):
+        if ch in _SENTENCE_END_PUNCT:
+            split_at = idx + 1
+            left = text[:split_at].strip()
+            right = text[split_at:].strip()
+            if left and right:
+                dist = abs(split_at - mid)
+                if dist < best_end_dist:
+                    best_end_dist = dist
+                    best_end_pos = split_at
+    if best_end_pos > 0:
+        return best_end_pos
+
+    # 優先級 2：逗號／頓號（`，、,`）且左右兩段皆 >= 6 字
+    best_comma_pos = -1
+    best_comma_dist = float("inf")
+    for idx, ch in enumerate(text):
+        if ch in _COMMA_PUNCT:
+            split_at = idx + 1
+            left = text[:split_at].strip()
+            right = text[split_at:].strip()
+            if (
+                _compact_char_count(left) >= min_comma_side_chars
+                and _compact_char_count(right) >= min_comma_side_chars
+            ):
+                dist = abs(split_at - mid)
+                if dist < best_comma_dist:
+                    best_comma_dist = dist
+                    best_comma_pos = split_at
+    if best_comma_pos > 0:
+        return best_comma_pos
+
+    return None
+
+
+def _find_safe_word_split_index(
+    tokens: Sequence[WordToken],
+    *,
+    safe_pause_seconds: float = SEGMENT_SAFE_PAUSE_SECONDS,
+    min_comma_side_chars: int = SEGMENT_COMMA_MIN_SIDE_CHARS,
+) -> int | None:
+    """在過長 segment 的字級詞元中尋找安全切點（句末標點 > 逗號且左右 >= 6 字 / 真實停頓 >= 0.50s）。"""
+    n = len(tokens)
+    if n < 2:
+        return None
+    mid = n / 2.0
+
+    # 優先級 1：句末標點（`。？！.?!`）
+    best_end_idx = -1
+    best_end_dist = float("inf")
+    for idx in range(1, n):
+        prev_word = tokens[idx - 1].word.strip()
+        if prev_word and prev_word[-1] in _SENTENCE_END_PUNCT:
+            dist = abs(idx - mid)
+            if dist < best_end_dist:
+                best_end_dist = dist
+                best_end_idx = idx
+    if best_end_idx > 0:
+        return best_end_idx
+
+    # 優先級 2：逗號／頓號（`，、,`）且左右兩段皆 >= 6 字
+    best_comma_idx = -1
+    best_comma_dist = float("inf")
+    for idx in range(1, n):
+        prev_word = tokens[idx - 1].word.strip()
+        if prev_word and prev_word[-1] in _COMMA_PUNCT:
+            left_text = _join_word_tokens(tokens[:idx])
+            right_text = _join_word_tokens(tokens[idx:])
+            if (
+                _compact_char_count(left_text) >= min_comma_side_chars
+                and _compact_char_count(right_text) >= min_comma_side_chars
+            ):
+                dist = abs(idx - mid)
+                if dist < best_comma_dist:
+                    best_comma_dist = dist
+                    best_comma_idx = idx
+    if best_comma_idx > 0:
+        return best_comma_idx
+
+    # 優先級 3：字間真實停頓 >= 0.50 秒（對齊 500ms VAD 停頓標準）
+    best_pause_idx = -1
+    best_pause_gap = -1.0
+    best_pause_dist = float("inf")
+    for idx in range(1, n):
+        gap = tokens[idx].start_seconds - tokens[idx - 1].end_seconds
+        if gap >= safe_pause_seconds - 1e-6:
+            dist = abs(idx - mid)
+            if gap > best_pause_gap + 1e-6 or (
+                abs(gap - best_pause_gap) <= 1e-6 and dist < best_pause_dist
+            ):
+                best_pause_gap = gap
+                best_pause_idx = idx
+                best_pause_dist = dist
+    if best_pause_idx > 0:
+        return best_pause_idx
+
+    # 找不到任何安全切點 -> 不硬切，保留完整語意
+    return None
 
 
 def split_cue_proportionally(
@@ -682,9 +790,11 @@ def split_cue_proportionally(
     max_words: int = 0,
     max_duration_seconds: float = 0.0,
     preferred_punct: frozenset[str] = _ZH_SPLIT_PUNCT,
+    segment_safe_only: bool = False,
+    min_comma_side_chars: int = SEGMENT_COMMA_MIN_SIDE_CHARS,
     _depth: int = 0,
 ) -> list[SubtitleCue]:
-    """依前後字數比例將超長字幕條目切分為多條連續不重疊字幕。"""
+    """依前後字數比例將超長字幕在安全標點或空白處拆分；若無安全切點則保留原句不硬切。"""
     text = " ".join(cue.text.split()).strip()
     if not text:
         return []
@@ -705,7 +815,22 @@ def split_cue_proportionally(
             )
         ]
 
-    split_at = _find_text_split_index(text, preferred_punct=preferred_punct)
+    split_at = (
+        _find_safe_segment_text_split_index(text, min_comma_side_chars=min_comma_side_chars)
+        if segment_safe_only
+        else _find_text_split_index(text, preferred_punct=preferred_punct)
+    )
+    if split_at is None:
+        # 找不到安全標點或空白：保留原句完整語意交由播放器自動換行，絕不從字元中點硬切
+        return [
+            SubtitleCue(
+                index=cue.index,
+                start_seconds=cue.start_seconds,
+                end_seconds=max(cue.start_seconds + 0.05, cue.end_seconds),
+                text=text,
+            )
+        ]
+
     left_text = text[:split_at].strip()
     right_text = text[split_at:].strip()
     if not left_text or not right_text:
@@ -735,6 +860,8 @@ def split_cue_proportionally(
             max_words=max_words,
             max_duration_seconds=max_duration_seconds,
             preferred_punct=preferred_punct,
+            segment_safe_only=segment_safe_only,
+            min_comma_side_chars=min_comma_side_chars,
             _depth=_depth + 1,
         ),
         *split_cue_proportionally(
@@ -743,6 +870,8 @@ def split_cue_proportionally(
             max_words=max_words,
             max_duration_seconds=max_duration_seconds,
             preferred_punct=preferred_punct,
+            segment_safe_only=segment_safe_only,
+            min_comma_side_chars=min_comma_side_chars,
             _depth=_depth + 1,
         ),
     ]
@@ -753,7 +882,7 @@ def split_long_translated_cues(
     *,
     max_chars: int = TRANSLATED_CUE_MAX_CHARS,
 ) -> list[SubtitleCue]:
-    """翻譯後防爆行二次切分：單條繁中譯文超過 28 字時，於中點附近標點或空白處按比例拆分。"""
+    """翻譯後防爆行二次切分：單條繁中譯文超過 28 字時，僅於標點或空白處按比例拆分（無則保留原句不硬切）。"""
     out: list[SubtitleCue] = []
     for cue in cues:
         out.extend(
@@ -763,6 +892,7 @@ def split_long_translated_cues(
                 max_words=0,
                 max_duration_seconds=0.0,
                 preferred_punct=_ZH_SPLIT_PUNCT,
+                segment_safe_only=False,
             )
         )
     return sanitize_and_validate_cues(out)
@@ -831,22 +961,101 @@ def sanitize_and_validate_cues(
     return fixed
 
 
+def _split_word_group_safely(
+    tokens: Sequence[WordToken],
+    *,
+    max_chars: int = SEGMENT_SPLIT_MAX_CHARS,
+    max_duration_seconds: float = SEGMENT_SPLIT_MAX_DURATION_SECONDS,
+    safe_pause_seconds: float = SEGMENT_SAFE_PAUSE_SECONDS,
+    min_comma_side_chars: int = SEGMENT_COMMA_MIN_SIDE_CHARS,
+    _depth: int = 0,
+) -> list[SubtitleCue]:
+    """僅當字級詞元組超過 32 字或 5.5 秒時，依安全切點遞迴拆分；找不到安全切點則完整保留。"""
+    if not tokens:
+        return []
+    text = _join_word_tokens(tokens)
+    if not text:
+        return []
+    start = tokens[0].start_seconds
+    end = max(start + 0.05, tokens[-1].end_seconds)
+    dur = end - start
+    char_len = _compact_char_count(text)
+
+    if (char_len <= max_chars and dur <= max_duration_seconds) or len(tokens) < 2 or _depth >= 6:
+        return [SubtitleCue(index=1, start_seconds=start, end_seconds=end, text=text)]
+
+    split_idx = _find_safe_word_split_index(
+        tokens,
+        safe_pause_seconds=safe_pause_seconds,
+        min_comma_side_chars=min_comma_side_chars,
+    )
+    if split_idx is None:
+        return [SubtitleCue(index=1, start_seconds=start, end_seconds=end, text=text)]
+
+    return [
+        *_split_word_group_safely(
+            tokens[:split_idx],
+            max_chars=max_chars,
+            max_duration_seconds=max_duration_seconds,
+            safe_pause_seconds=safe_pause_seconds,
+            min_comma_side_chars=min_comma_side_chars,
+            _depth=_depth + 1,
+        ),
+        *_split_word_group_safely(
+            tokens[split_idx:],
+            max_chars=max_chars,
+            max_duration_seconds=max_duration_seconds,
+            safe_pause_seconds=safe_pause_seconds,
+            min_comma_side_chars=min_comma_side_chars,
+            _depth=_depth + 1,
+        ),
+    ]
+
+
+def _assign_words_to_segments(
+    tokens: Sequence[WordToken],
+    segments: Sequence[SubtitleCue],
+    *,
+    tolerance: float = 0.08,
+) -> list[list[WordToken]]:
+    """將字級詞元依時間中心點精準歸屬至對應的單一 segment，避免相鄰 segment 重複吃字。"""
+    buckets: list[list[WordToken]] = [[] for _ in segments]
+    if not tokens or not segments:
+        return buckets
+
+    for tok in tokens:
+        center = (tok.start_seconds + tok.end_seconds) / 2.0
+        best_seg_idx = -1
+        best_dist = float("inf")
+        for seg_idx, seg in enumerate(segments):
+            if (seg.start_seconds - tolerance) <= center <= (seg.end_seconds + tolerance):
+                # 若落在單一 segment 內優先歸屬；若在交界處選距離 segment 區間中心較近者
+                seg_mid = (seg.start_seconds + seg.end_seconds) / 2.0
+                dist = abs(center - seg_mid)
+                if dist < best_dist:
+                    best_dist = dist
+                    best_seg_idx = seg_idx
+        if best_seg_idx >= 0:
+            buckets[best_seg_idx].append(tok)
+    return buckets
+
+
 def regroup_words_to_cues(
     raw_words: Sequence[dict[str, Any] | WordToken] | None,
     raw_segments: Sequence[dict[str, Any]] | None = None,
     *,
     time_offset: float = 0.0,
-    hard_gap_seconds: float = WORD_REGROUP_HARD_GAP_SECONDS,
-    soft_gap_seconds: float = WORD_REGROUP_SOFT_GAP_SECONDS,
-    soft_gap_min_chars: int = WORD_REGROUP_SOFT_GAP_MIN_CHARS,
-    soft_gap_min_words: int = WORD_REGROUP_SOFT_GAP_MIN_WORDS,
-    comma_min_chars: int = WORD_REGROUP_COMMA_MIN_CHARS,
-    comma_min_words: int = WORD_REGROUP_COMMA_MIN_WORDS,
-    max_chars: int = WORD_REGROUP_MAX_CHARS,
-    max_words: int = WORD_REGROUP_MAX_WORDS,
-    max_duration_seconds: float = WORD_REGROUP_MAX_DURATION_SECONDS,
+    max_chars: int = SEGMENT_SPLIT_MAX_CHARS,
+    max_duration_seconds: float = SEGMENT_SPLIT_MAX_DURATION_SECONDS,
+    safe_pause_seconds: float = SEGMENT_SAFE_PAUSE_SECONDS,
+    min_comma_side_chars: int = SEGMENT_COMMA_MIN_SIDE_CHARS,
 ) -> list[SubtitleCue]:
-    """純 Python 字級時間軸重組器：依字級停頓、標點與硬上限重組字幕，並交叉比對 segments 防漏字。"""
+    """`segments` 語意優先 ＋ `words` 頭尾時間邊界校準重組器。
+
+    1. 保留 Groq `segments` 語意邊界，並用對應區間內的 `words` 將頭尾時間鉗制在首字 `start` 與尾字 `end`。
+    2. 僅當單一 segment 超過 5.5 秒或 32 字時，才允許於安全切點（句末標點、左右 >= 6 字逗號／頓號、
+       或字間停頓 >= 0.50s）拆分；找不到安全切點絕不硬切，保留完整詞彙與語意。
+    """
     tokens: list[WordToken] = []
     if raw_words:
         for item in raw_words:
@@ -864,8 +1073,8 @@ def regroup_words_to_cues(
                 s = max(0.0, float(item.get("start", 0.0))) + time_offset
                 e = max(s, float(item.get("end", s)) + time_offset)
                 tokens.append(WordToken(word=text, start_seconds=s, end_seconds=e))
+    tokens.sort(key=lambda t: (t.start_seconds, t.end_seconds))
 
-    # 解析 segments（供缺漏補回或無 words 時降級硬切分使用）
     segment_cues: list[SubtitleCue] = []
     if raw_segments:
         for seg in raw_segments:
@@ -885,117 +1094,95 @@ def regroup_words_to_cues(
                 )
             )
 
-    # 無有效 words：降級使用 segments 並執行硬切分
-    if not tokens:
-        fallback_cues: list[SubtitleCue] = []
-        for seg_cue in segment_cues:
-            fallback_cues.extend(
-                split_cue_proportionally(
-                    seg_cue,
-                    max_chars=max_chars,
-                    max_words=max_words,
-                    max_duration_seconds=max_duration_seconds,
-                    preferred_punct=_ZH_SPLIT_PUNCT,
-                )
-            )
-        return sanitize_and_validate_cues(fallback_cues)
-
-    tokens.sort(key=lambda t: (t.start_seconds, t.end_seconds))
-    cues: list[SubtitleCue] = []
-    buf: list[WordToken] = []
-
-    def _flush(items: Sequence[WordToken]) -> None:
-        if not items:
-            return
-        text = _join_word_tokens(items)
-        if not text:
-            return
-        cues.append(
-            SubtitleCue(
-                index=len(cues) + 1,
-                start_seconds=items[0].start_seconds,
-                end_seconds=max(items[0].start_seconds + 0.05, items[-1].end_seconds),
-                text=text,
-            )
-        )
-
-    for tok in tokens:
-        if buf:
-            gap = tok.start_seconds - buf[-1].end_seconds
-            cur_text_before = _join_word_tokens(buf)
-            if gap >= hard_gap_seconds:
-                _flush(buf)
-                buf = []
-            elif gap >= soft_gap_seconds and _text_meets_limit(
-                cur_text_before,
-                max_chars=soft_gap_min_chars,
-                max_words=soft_gap_min_words,
-            ):
-                _flush(buf)
-                buf = []
-
-        buf.append(tok)
-        cur_text = _join_word_tokens(buf)
-        cur_dur = buf[-1].end_seconds - buf[0].start_seconds
-        last_ch = tok.word[-1] if tok.word else ""
-
-        # 句末標點立即斷句
-        if last_ch in _SENTENCE_END_PUNCT:
-            _flush(buf)
-            buf = []
-            continue
-
-        # 逗號且已達 12 字（英文 8 詞）立即斷句
-        if last_ch in _COMMA_PUNCT and _text_meets_limit(
-            cur_text,
-            max_chars=comma_min_chars,
-            max_words=comma_min_words,
-        ):
-            _flush(buf)
-            buf = []
-            continue
-
-        # 硬上限強制切分：達 22 字（英文 14 詞）或超過 5.5 秒 -> 尋找區間內最大字間停頓點切開
-        while buf and (
-            _text_meets_limit(
-                _join_word_tokens(buf),
-                max_chars=max_chars,
-                max_words=max_words,
-            )
-            or (buf[-1].end_seconds - buf[0].start_seconds) > max_duration_seconds
-        ):
-            if len(buf) == 1:
-                _flush(buf)
-                buf = []
-                break
-            head, tail = _split_buffer_at_max_gap(buf)
-            _flush(head)
-            buf = tail
-
-    if buf:
-        _flush(buf)
-
-    # 防漏字交叉檢查：若某 segment 時間區間內完全沒有任何對應的 word，補回該 segment 避免靜默漏字
+    # 主路徑：segments 語意優先 + words 頭尾時間校準
     if segment_cues:
-        tol = 0.05
-        for seg_cue in segment_cues:
-            has_word_coverage = any(
-                (t.end_seconds >= seg_cue.start_seconds - tol)
-                and (t.start_seconds <= seg_cue.end_seconds + tol)
-                for t in tokens
-            )
-            if not has_word_coverage:
-                cues.extend(
+        segment_cues.sort(key=lambda c: (c.start_seconds, c.end_seconds, c.index))
+        word_buckets = _assign_words_to_segments(tokens, segment_cues)
+        out_cues: list[SubtitleCue] = []
+
+        for seg_cue, seg_words in zip(segment_cues, word_buckets):
+            if seg_words:
+                clamped_start = seg_words[0].start_seconds
+                clamped_end = max(clamped_start + 0.05, seg_words[-1].end_seconds)
+                clamped_dur = clamped_end - clamped_start
+                seg_char_len = _compact_char_count(seg_cue.text)
+
+                if seg_char_len <= max_chars and clamped_dur <= max_duration_seconds:
+                    # 未超長：直接保留原 segment 完整語意文字，僅以首尾 word 校準時間邊界
+                    out_cues.append(
+                        SubtitleCue(
+                            index=len(out_cues) + 1,
+                            start_seconds=clamped_start,
+                            end_seconds=clamped_end,
+                            text=seg_cue.text,
+                        )
+                    )
+                    continue
+
+                # 過長（> 32 字或 > 5.5 秒）：僅在安全切點拆分
+                split_res = _split_word_group_safely(
+                    seg_words,
+                    max_chars=max_chars,
+                    max_duration_seconds=max_duration_seconds,
+                    safe_pause_seconds=safe_pause_seconds,
+                    min_comma_side_chars=min_comma_side_chars,
+                )
+                if len(split_res) > 1:
+                    out_cues.extend(split_res)
+                else:
+                    # 若無安全切點（未拆分），保留原 segment 文字（避免字級拼接損失標點）並套用校準後頭尾時間
+                    out_cues.append(
+                        SubtitleCue(
+                            index=len(out_cues) + 1,
+                            start_seconds=clamped_start,
+                            end_seconds=clamped_end,
+                            text=seg_cue.text,
+                        )
+                    )
+            else:
+                # 該 segment 無對應 words（例如 API 局部未吐字級時間戳）：保留語意，僅於安全標點切分
+                out_cues.extend(
                     split_cue_proportionally(
                         seg_cue,
                         max_chars=max_chars,
-                        max_words=max_words,
+                        max_words=0,
                         max_duration_seconds=max_duration_seconds,
-                        preferred_punct=_ZH_SPLIT_PUNCT,
+                        segment_safe_only=True,
+                        min_comma_side_chars=min_comma_side_chars,
                     )
                 )
 
-    return sanitize_and_validate_cues(cues)
+        return sanitize_and_validate_cues(out_cues)
+
+    # 降級路徑：完全沒有 segments、僅有 words 時，僅在句末標點或 >= 0.50s 停頓處斷句，絕不硬切詞彙
+    if not tokens:
+        return []
+
+    grouped: list[list[WordToken]] = []
+    buf: list[WordToken] = []
+    for tok in tokens:
+        if buf and (tok.start_seconds - buf[-1].end_seconds) >= safe_pause_seconds - 1e-6:
+            grouped.append(buf)
+            buf = []
+        buf.append(tok)
+        if tok.word and tok.word[-1] in _SENTENCE_END_PUNCT:
+            grouped.append(buf)
+            buf = []
+    if buf:
+        grouped.append(buf)
+
+    word_only_cues: list[SubtitleCue] = []
+    for grp in grouped:
+        word_only_cues.extend(
+            _split_word_group_safely(
+                grp,
+                max_chars=max_chars,
+                max_duration_seconds=max_duration_seconds,
+                safe_pause_seconds=safe_pause_seconds,
+                min_comma_side_chars=min_comma_side_chars,
+            )
+        )
+    return sanitize_and_validate_cues(word_only_cues)
 
 
 def _check_target_chinese_ratio(
@@ -1082,8 +1269,160 @@ def _safe_move_file(src: Path, dst_dir: Path, filename: str) -> Path:
     return candidate
 
 
-def _build_translation_system_prompt(info: YouTubeVideoInfo) -> str:
-    """組裝批次翻譯＋滾動摘要合併的 System Prompt（注入影片標題與截斷簡介）。"""
+def estimate_token_count(text: str) -> int:
+    """輕量跨語系 Token 估算（零外部依賴，對 CJK／假名與拉丁文字採保守估計以確保跨過快取門檻）。"""
+    if not text:
+        return 0
+    cjk_kana = len(_CJK_RE.findall(text)) + len(_KANA_RE.findall(text))
+    other = max(0, len(text) - cjk_kana)
+    return int(cjk_kana * 0.9 + other / 3.5)
+
+
+def format_transcript_lines(cues: Sequence[SubtitleCue]) -> str:
+    """剝離時間軸，組裝極簡行號逐字稿（每行 `id|原文`，省去 JSON key 冗餘）。"""
+    return "\n".join(f"{cue.index}|{cue.text}" for cue in cues)
+
+
+def _format_anchor_preview(text: str, *, max_chars: int = ANCHOR_PREVIEW_CHARS) -> str:
+    cleaned = " ".join((text or "").split()).strip()
+    if len(cleaned) <= max_chars:
+        return cleaned
+    return cleaned[:max_chars]
+
+
+def _parse_keywords_line(raw: str) -> list[str]:
+    cleaned = (raw or "").strip().strip("[]")
+    if not cleaned:
+        return []
+    return [
+        tok.strip().strip("\"'「」『』")
+        for tok in re.split(r"[,，、;；]+", cleaned)
+        if tok.strip().strip("\"'「」『』")
+    ]
+
+
+def parse_pipe_translation_reply(
+    raw_text: str,
+    *,
+    expected_ids: Sequence[int] | None = None,
+) -> tuple[dict[int, str], str, list[str], str]:
+    """解析極簡 `id|繁中譯文`（與選填 SUMMARY/KEYWORDS/GLOSSARY）回覆，強制使用 `split('|', 1)` 並嚴格驗證 ID 集合。"""
+    cleaned = (raw_text or "").strip()
+    if cleaned.startswith("```"):
+        cleaned = re.sub(r"^```[a-zA-Z0-9_-]*\s*", "", cleaned)
+        cleaned = re.sub(r"\s*```$", "", cleaned)
+
+    expected_set: set[int] | None = set(expected_ids) if expected_ids is not None else None
+    translations: dict[int, str] = {}
+    summary = ""
+    keywords: list[str] = []
+    glossary_lines: list[str] = []
+    in_glossary = False
+
+    for raw_line in cleaned.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+
+        upper_line = line.upper()
+        if upper_line.startswith("SUMMARY:") or line.startswith("SUMMARY："):
+            in_glossary = False
+            summary = re.split(r"[:：]", line, maxsplit=1)[1].strip()
+            continue
+        if upper_line.startswith("KEYWORDS:") or line.startswith("KEYWORDS："):
+            in_glossary = False
+            keywords = _parse_keywords_line(re.split(r"[:：]", line, maxsplit=1)[1])
+            continue
+        if upper_line.startswith("GLOSSARY:") or line.startswith("GLOSSARY："):
+            in_glossary = True
+            rest = re.split(r"[:：]", line, maxsplit=1)[1].strip()
+            if rest:
+                glossary_lines.append(rest)
+            continue
+
+        if "|" in line:
+            left, right = line.split("|", 1)
+            left_num = left.strip().lstrip("#")
+            if left_num.isdigit():
+                in_glossary = False
+                cid = int(left_num)
+                if expected_set is None or cid in expected_set:
+                    text = " ".join(right.split()).strip()
+                    if text:
+                        translations[cid] = text
+                continue
+
+        if in_glossary:
+            glossary_lines.append(line)
+
+    glossary = "\n".join(glossary_lines).strip()
+
+    # 向下相容 JSON fallback（若模型偶發仍回傳 JSON 物件，仍嚴格套用 expected_set 過濾 ID）
+    if not translations and not summary and "{" in cleaned and "}" in cleaned:
+        try:
+            parsed = _extract_json_object(cleaned)
+            raw_map = _parse_translations_field(parsed.get("translations"))
+            translations = (
+                {cid: txt for cid, txt in raw_map.items() if cid in expected_set}
+                if expected_set is not None
+                else raw_map
+            )
+            summary = " ".join(str(parsed.get("running_summary") or parsed.get("summary") or "").split()).strip()
+            raw_kw = parsed.get("keywords")
+            if isinstance(raw_kw, list):
+                keywords = [str(x).strip() for x in raw_kw if str(x).strip()]
+            elif isinstance(raw_kw, str) and raw_kw.strip():
+                keywords = _parse_keywords_line(raw_kw)
+            raw_gloss = parsed.get("glossary")
+            if isinstance(raw_gloss, str) and raw_gloss.strip():
+                glossary = raw_gloss.strip()
+        except Exception:
+            pass
+
+    return translations, summary, keywords, glossary
+
+
+def _build_translation_system_prompt(
+    info: YouTubeVideoInfo,
+    *,
+    glossary: str = "",
+    brief_summary: str = "",
+) -> str:
+    """組裝軌道 A／軌道 C 的輕量翻譯 System Prompt（極簡 `id|繁中譯文` 格式，省 Output Token）。"""
+    truncated_desc = (info.description or "").strip()
+    if len(truncated_desc) > DEFAULT_DESCRIPTION_MAX_CHARS:
+        truncated_desc = truncated_desc[:DEFAULT_DESCRIPTION_MAX_CHARS].rstrip() + "…"
+
+    extra_ctx_parts: list[str] = []
+    if brief_summary.strip():
+        extra_ctx_parts.append(f"全片大意參考：{brief_summary.strip()}")
+    if glossary.strip():
+        extra_ctx_parts.append(f"專有名詞譯名表與語氣設定：\n{glossary.strip()}")
+    extra_ctx = ("\n" + "\n".join(extra_ctx_parts) + "\n") if extra_ctx_parts else ""
+
+    return (
+        "你是專業的影音字幕翻譯與結構化摘要整理員。\n"
+        f"影片標題：{info.title}\n"
+        f"影片簡介：{truncated_desc or '（無簡介）'}\n"
+        f"{extra_ctx}\n"
+        "【重要任務規則】\n"
+        "1. 原文可能含語音辨識同音錯字、專有名詞拼錯或口語斷句，請依影片主題修正後翻譯為自然流暢的「繁體中文（台灣習慣用語）」。\n"
+        "2. 嚴格保持行數與編號（id）100% 一致，不可合併、不可刪減、不可漏翻任何編號。\n"
+        "3. 每條譯文一律以極簡單行格式輸出：`id|繁中譯文`（例如 `12|這台水冷NAS裝了十四顆硬碟`），不要輸出 JSON 或多餘解說。\n"
+        "4. 若使用者指示同時產出全片大意，請於最前方加上兩行：\n"
+        "   SUMMARY: 300～500 字繁體中文結構化大意（主題、核心觀點、關鍵結論）\n"
+        "   KEYWORDS: 關鍵詞1, 關鍵詞2, 關鍵詞3（最多 10 個專有名詞，逗號分隔）"
+    )
+
+
+def _build_cached_full_transcript_system_prompt(
+    info: YouTubeVideoInfo,
+    full_transcript: str,
+) -> str:
+    """組裝軌道 B（隱式 Prompt Cache）專用之完全靜態 System Prompt。
+
+    Wave 1（預熱＋大意）與 Wave 2（並發各批翻譯）及重試呼叫必須 100% byte-for-byte 共用此字串。
+    """
     truncated_desc = (info.description or "").strip()
     if len(truncated_desc) > DEFAULT_DESCRIPTION_MAX_CHARS:
         truncated_desc = truncated_desc[:DEFAULT_DESCRIPTION_MAX_CHARS].rstrip() + "…"
@@ -1092,13 +1431,29 @@ def _build_translation_system_prompt(info: YouTubeVideoInfo) -> str:
         f"影片標題：{info.title}\n"
         f"影片簡介：{truncated_desc or '（無簡介）'}\n\n"
         "【重要任務規則】\n"
-        "1. 原文可能含語音辨識同音錯字、專有名詞拼錯或口語斷句，請依影片主題修正後翻譯為自然流暢的「繁體中文（台灣習慣用語）」。\n"
-        "2. 嚴格保持行數與編號（id）完全一致，不可合併、不可刪減、不可漏翻任何編號。\n"
-        "3. 同時以搭便車方式累積更新 `running_summary`（300～500 字繁體中文結構化大意，包含：影片主題、核心觀點、重要結論）"
-        "與 `keywords`（關鍵專有名詞清單，最多 10 個）。\n"
-        "4. 若輸入附帶上一批次的 `previous_summary` 與 `previous_keywords`，請承接並維持專有名詞翻譯一致。\n"
-        "5. 嚴格只輸出單一合法 JSON 物件，不要輸出任何額外說明或 Markdown 以外的文字，格式如下：\n"
-        '{"translations": {"1": "譯文一", "2": "譯文二"}, "running_summary": "300~500字結構化大意", "keywords": ["關鍵詞1", "關鍵詞2"]}'
+        "1. 下方提供本支影片的完整去時間軸逐字稿（每行 `id|原文`），請善用全片前後文確保人名、專有名詞、代名詞與語氣完全一致。\n"
+        "2. 原文可能含語音辨識同音錯字，請依影片主題修正後翻譯為自然流暢的「繁體中文（台灣習慣用語）」。\n"
+        "3. 嚴格只翻譯使用者指定的編號區間，不可合併、不可刪減、不可漏翻，也不可輸出區間外的編號。\n"
+        "4. 每條譯文一律使用極簡單行格式：`id|繁中譯文`（例如 `101|接下來看看機殼內部的走線`），不要輸出 JSON 或額外說明。\n"
+        "5. 僅在使用者明確要求時，於最前方加上 `SUMMARY: ...`（300～500 字結構化大意）與 `KEYWORDS: ...`（逗號分隔）。\n\n"
+        "【完整影片逐字稿】\n"
+        f"{full_transcript}"
+    )
+
+
+def _build_pass1_global_extract_system_prompt(info: YouTubeVideoInfo) -> str:
+    """組裝軌道 C Pass 1（全局大意＋專有名詞譯名表抽取）的 System Prompt。"""
+    truncated_desc = (info.description or "").strip()
+    if len(truncated_desc) > DEFAULT_DESCRIPTION_MAX_CHARS:
+        truncated_desc = truncated_desc[:DEFAULT_DESCRIPTION_MAX_CHARS].rstrip() + "…"
+    return (
+        "你是專業的影音內容分析與術語整理員。\n"
+        f"影片標題：{info.title}\n"
+        f"影片簡介：{truncated_desc or '（無簡介）'}\n\n"
+        "請閱讀影片逐字稿並嚴格依下列三段標頭輸出（純繁體中文台灣習慣用語，不需 JSON）：\n"
+        "SUMMARY: 300～500 字結構化大意（涵蓋影片主題、核心觀點與重要結論）\n"
+        "KEYWORDS: 關鍵詞1, 關鍵詞2, ...（最多 10 個關鍵專有名詞，逗號分隔）\n"
+        "GLOSSARY: 200～300 字專有名詞／人名對照譯名表與整體語氣設定（供後續並發翻譯保持一致）"
     )
 
 
@@ -1118,6 +1473,9 @@ class YouTubePipelineService:
         command_runner: CommandRunner | None = None,
         groq_transcriber: GroqTranscriber | None = None,
         batch_size: int = DEFAULT_TRANSLATION_BATCH_SIZE,
+        translation_concurrency: int = DEFAULT_TRANSLATION_CONCURRENCY,
+        cache_min_tokens: int = IMPLICIT_CACHE_MIN_PREFIX_TOKENS,
+        cache_max_tokens: int = IMPLICIT_CACHE_MAX_PREFIX_TOKENS,
         max_audio_bytes: int = GROQ_MAX_AUDIO_BYTES,
         segment_duration_seconds: int = DEFAULT_SEGMENT_DURATION_SECONDS,
     ) -> None:
@@ -1136,6 +1494,9 @@ class YouTubePipelineService:
         self._command_runner: CommandRunner = command_runner or default_command_runner
         self._groq_transcriber: GroqTranscriber = groq_transcriber or self._default_groq_transcribe
         self._batch_size: int = max(1, int(batch_size))
+        self._translation_concurrency: int = max(1, int(translation_concurrency))
+        self._cache_min_tokens: int = max(1, int(cache_min_tokens))
+        self._cache_max_tokens: int = max(self._cache_min_tokens, int(cache_max_tokens))
         self._max_audio_bytes: int = max(1024, int(max_audio_bytes))
         self._segment_duration_seconds: int = max(60, int(segment_duration_seconds))
 
@@ -1937,31 +2298,111 @@ class YouTubePipelineService:
         *,
         info: YouTubeVideoInfo,
     ) -> tuple[list[SubtitleCue], str, list[str]]:
-        """步驟 3：剝離時間軸批次翻譯並搭便車累積 `running_summary` 與 `keywords`（0 額外摘要呼叫）。"""
+        """步驟 3：三軌分流極簡 `id|譯文` 翻譯與摘要（軌道 A 短片直出／軌道 B 隱式快取兩波並發／軌道 C 兩階段輕量並發）。"""
         if self._bg_provider is None:
             raise YouTubePipelineError("背景 LLM Provider 未初始化，無法執行字幕翻譯與摘要。")
 
-        system_prompt = _build_translation_system_prompt(info)
+        batches: list[list[SubtitleCue]] = [
+            list(cues[i : i + self._batch_size]) for i in range(0, len(cues), self._batch_size)
+        ]
+        # 鎖定翻譯請求選項，確保 Wave 1、Wave 2 與重試間 100% byte-for-byte 一致
+        fixed_options = LLMGenerateOptions(temperature=0.2)
         translated_map: dict[int, str] = {}
-        running_summary = ""
+        final_summary = ""
         keywords: list[str] = []
 
-        total_batches = (len(cues) + self._batch_size - 1) // self._batch_size
-        for batch_idx in range(total_batches):
-            start_i = batch_idx * self._batch_size
-            batch = list(cues[start_i : start_i + self._batch_size])
-            batch_translations, next_summary, next_keywords = await self._translate_batch_with_retry(
-                batch,
+        if len(batches) <= 1:
+            # --- 軌道 A：短片單批直出（1 次呼叫完成翻譯＋大意） ---
+            system_prompt = _build_translation_system_prompt(info)
+            batch_map, batch_sum, batch_kw = await self._translate_batch_with_retry(
+                batches[0],
                 system_prompt=system_prompt,
-                previous_summary=running_summary,
-                previous_keywords=keywords,
-                batch_label=f"{batch_idx + 1}/{total_batches}",
+                options=fixed_options,
+                batch_label="1/1",
+                include_summary=True,
+                include_lines_in_user=True,
             )
-            translated_map.update(batch_translations)
-            if next_summary:
-                running_summary = next_summary
-            if next_keywords:
-                keywords = _merge_keywords(keywords, next_keywords)
+            translated_map.update(batch_map)
+            final_summary = batch_sum
+            keywords = _merge_keywords(keywords, batch_kw)
+        else:
+            full_transcript = format_transcript_lines(cues)
+            cached_system_prompt = _build_cached_full_transcript_system_prompt(info, full_transcript)
+            est_prefix_tokens = estimate_token_count(cached_system_prompt)
+            bg_service_tier = str(
+                getattr(self._bg_provider, "service_tier", "standard") or "standard"
+            ).strip().lower()
+            use_implicit_cache_track = (
+                bg_service_tier != "flex"
+                and self._cache_min_tokens <= est_prefix_tokens <= self._cache_max_tokens
+            )
+
+            if use_implicit_cache_track:
+                # --- 軌道 B：標準 10～20 分鐘片（standard 層級）——隱式 Prompt Cache 兩波並發 ---
+                # Wave 1：單發第 1 批預熱快取並一次產出全片大意與關鍵詞
+                w1_map, w1_sum, w1_kw = await self._translate_batch_with_retry(
+                    batches[0],
+                    system_prompt=cached_system_prompt,
+                    options=fixed_options,
+                    batch_label=f"1/{len(batches)}",
+                    include_summary=True,
+                    include_lines_in_user=False,
+                )
+                translated_map.update(w1_map)
+                final_summary = w1_sum
+                keywords = _merge_keywords(keywords, w1_kw)
+
+                # Wave 2：第 2～N 批並發收割快取（共用 100% 一致 system_instruction 與 options）
+                sem = asyncio.Semaphore(self._translation_concurrency)
+
+                async def _run_wave2_batch(idx: int, batch: list[SubtitleCue]) -> dict[int, str]:
+                    async with sem:
+                        b_map, _, _ = await self._translate_batch_with_retry(
+                            batch,
+                            system_prompt=cached_system_prompt,
+                            options=fixed_options,
+                            batch_label=f"{idx + 1}/{len(batches)}",
+                            include_summary=False,
+                            include_lines_in_user=False,
+                        )
+                        return b_map
+
+                wave2_results = await asyncio.gather(
+                    *(_run_wave2_batch(i, batches[i]) for i in range(1, len(batches)))
+                )
+                for b_map in wave2_results:
+                    translated_map.update(b_map)
+            else:
+                # --- 軌道 C：低於 4,500 或超過 15,000 tokens——Pass 1 全局抽取＋Pass 2 並發翻譯 ---
+                final_summary, keywords, glossary = await self._extract_global_summary_and_glossary(
+                    cues,
+                    info=info,
+                    options=fixed_options,
+                )
+                batch_system_prompt = _build_translation_system_prompt(
+                    info,
+                    glossary=glossary,
+                    brief_summary=final_summary,
+                )
+                sem = asyncio.Semaphore(self._translation_concurrency)
+
+                async def _run_pass2_batch(idx: int, batch: list[SubtitleCue]) -> dict[int, str]:
+                    async with sem:
+                        b_map, _, _ = await self._translate_batch_with_retry(
+                            batch,
+                            system_prompt=batch_system_prompt,
+                            options=fixed_options,
+                            batch_label=f"{idx + 1}/{len(batches)}",
+                            include_summary=False,
+                            include_lines_in_user=True,
+                        )
+                        return b_map
+
+                pass2_results = await asyncio.gather(
+                    *(_run_pass2_batch(i, batches[i]) for i in range(len(batches)))
+                )
+                for b_map in pass2_results:
+                    translated_map.update(b_map)
 
         final_cues = [
             SubtitleCue(
@@ -1972,77 +2413,143 @@ class YouTubePipelineService:
             )
             for idx, cue in enumerate(cues, start=1)
         ]
-        if not running_summary:
+        if not final_summary:
             sample_preview = " ".join(c.text for c in final_cues[:8])[:320]
-            running_summary = f"影片《{info.title}》重點節錄：{sample_preview}"
-        return final_cues, running_summary, keywords
+            final_summary = f"影片《{info.title}》重點節錄：{sample_preview}"
+        return final_cues, final_summary, keywords
+
+    async def _extract_global_summary_and_glossary(
+        self,
+        cues: Sequence[SubtitleCue],
+        *,
+        info: YouTubeVideoInfo,
+        options: LLMGenerateOptions,
+    ) -> tuple[str, list[str], str]:
+        """軌道 C Pass 1：1 次呼叫全局抽取影片大意、關鍵詞與 200～300 字譯名表。"""
+        assert self._bg_provider is not None
+        plain_lines = [cue.text for cue in cues if cue.text.strip()]
+        joined = "\n".join(plain_lines)
+        # 若為極端超長片，取前／中／後代表段抽樣避免單次摘要輸入過膨脹
+        if len(joined) > 18000:
+            head = joined[:7000]
+            mid_start = max(7000, len(joined) // 2 - 2500)
+            mid = joined[mid_start : mid_start + 5000]
+            tail = joined[-6000:]
+            joined = f"{head}\n...\n{mid}\n...\n{tail}"
+
+        system_prompt = _build_pass1_global_extract_system_prompt(info)
+        user_prompt = f"以下是影片純文字逐字稿，請產出 SUMMARY、KEYWORDS 與 GLOSSARY：\n{joined}"
+        try:
+            with use_usage_context(slot="translation", feature="translation"):
+                raw_reply = await self._bg_provider.generate(
+                    [ChatMessage.text("user", user_prompt)],
+                    system_instruction=system_prompt,
+                    options=options,
+                )
+            _, summary, keywords, glossary = parse_pipe_translation_reply(raw_reply)
+            return summary, keywords, glossary
+        except Exception as exc:
+            logger.warning("軌道 C Pass 1 全局摘要與譯名表抽取異常（%s），降級繼續並發翻譯", exc)
+            return "", [], ""
 
     async def _invoke_translation_batch(
         self,
         batch: Sequence[SubtitleCue],
         *,
         system_prompt: str,
-        previous_summary: str,
-        previous_keywords: Sequence[str],
-        batch_label: str,
+        options: LLMGenerateOptions | None = None,
+        batch_label: str = "1/1",
+        include_summary: bool = True,
+        include_lines_in_user: bool = True,
+        previous_summary: str = "",
+        previous_keywords: Sequence[str] = (),
     ) -> tuple[dict[int, str], str, list[str]]:
-        """呼叫背景模型處理單一批次（僅送編號＋台詞與前批滾動摘要，絕不送時間軸）。"""
+        """呼叫背景模型處理單一批次（極簡 `id|譯文` 格式，軌道 B 帶首尾句前 15 字錨點；保留舊參數向下相容）。"""
+        del previous_summary, previous_keywords
         assert self._bg_provider is not None
-        payload_obj: dict[str, Any] = {
-            "batch": batch_label,
-            "previous_summary": previous_summary,
-            "previous_keywords": list(previous_keywords),
-            "lines": [{"id": cue.index, "text": cue.text} for cue in batch],
-        }
-        user_prompt = (
-            "請翻譯以下字幕批次並同步更新 `running_summary`（300～500 字繁中結構化大意）與 `keywords`：\n"
-            + json.dumps(payload_obj, ensure_ascii=False)
+        effective_options = options if options is not None else LLMGenerateOptions(temperature=0.2)
+        first_cue = batch[0]
+        last_cue = batch[-1]
+        expected_ids = [cue.index for cue in batch]
+        id_range_desc = (
+            f"第 {first_cue.index} 句"
+            if len(batch) == 1
+            else f"第 {first_cue.index}～{last_cue.index} 句（共 {len(batch)} 句）"
         )
+        first_anchor = _format_anchor_preview(first_cue.text)
+        last_anchor = _format_anchor_preview(last_cue.text)
+
+        if include_lines_in_user:
+            lines_block = format_transcript_lines(batch)
+            if include_summary:
+                user_prompt = (
+                    f"批次 {batch_label}：請先輸出全片 SUMMARY（300～500 字）與 KEYWORDS，"
+                    f"再逐行翻譯以下 {id_range_desc}（格式 `id|繁中譯文`）：\n"
+                    f"{lines_block}"
+                )
+            else:
+                user_prompt = (
+                    f"批次 {batch_label}：請逐行翻譯以下 {id_range_desc}（格式 `id|繁中譯文`，不要輸出摘要）：\n"
+                    f"{lines_block}"
+                )
+        else:
+            # 軌道 B（隱式快取）：全文已鎖死在 system_instruction，user 僅送範圍＋首尾 15 字錨點
+            anchor_block = (
+                f"起點錨點 id={first_cue.index}：「{first_anchor}」\n"
+                f"終點錨點 id={last_cue.index}：「{last_anchor}」"
+            )
+            if include_summary:
+                user_prompt = (
+                    f"批次 {batch_label}：請先根據完整逐字稿輸出全片 SUMMARY（300～500 字）與 KEYWORDS，"
+                    f"再翻譯 {id_range_desc}，嚴格只輸出此區間的 `id|繁中譯文`。\n"
+                    f"{anchor_block}"
+                )
+            else:
+                user_prompt = (
+                    f"批次 {batch_label}：請對照完整逐字稿上下文翻譯 {id_range_desc}，"
+                    f"僅輸出此區間的 `id|繁中譯文`，不要輸出摘要或其他說明。\n"
+                    f"{anchor_block}"
+                )
+
         with use_usage_context(slot="translation", feature="translation"):
             raw_reply = await self._bg_provider.generate(
                 [ChatMessage.text("user", user_prompt)],
                 system_instruction=system_prompt,
-                options=LLMGenerateOptions(temperature=0.2),
+                options=effective_options,
             )
-        parsed = _extract_json_object(raw_reply)
-        translations = _parse_translations_field(parsed.get("translations"))
-        summary = " ".join(str(parsed.get("running_summary") or "").split()).strip()
-        raw_kw = parsed.get("keywords")
-        kw_list: list[str] = []
-        if isinstance(raw_kw, list):
-            kw_list = [str(x).strip() for x in raw_kw if str(x).strip()]
-        elif isinstance(raw_kw, str) and raw_kw.strip():
-            kw_list = [t.strip() for t in re.split(r"[,，、\s]+", raw_kw) if t.strip()]
-        return translations, summary, kw_list
+        translations, summary, keywords, _ = parse_pipe_translation_reply(
+            raw_reply,
+            expected_ids=expected_ids,
+        )
+        return translations, summary, keywords
 
     async def _translate_batch_with_retry(
         self,
         batch: Sequence[SubtitleCue],
         *,
         system_prompt: str,
-        previous_summary: str,
-        previous_keywords: Sequence[str],
+        options: LLMGenerateOptions,
         batch_label: str,
+        include_summary: bool,
+        include_lines_in_user: bool,
     ) -> tuple[dict[int, str], str, list[str]]:
-        """執行批次翻譯防呆：行數對齊與目標語言檢查，異常時自動拆半或單句降級重試。"""
+        """執行批次翻譯防呆：嚴格驗證 ID 集合對齊與目標語言比例，異常時拆半或單句降級重試。"""
         expected_ids = [cue.index for cue in batch]
         try:
             translations, summary, keywords = await self._invoke_translation_batch(
                 batch,
                 system_prompt=system_prompt,
-                previous_summary=previous_summary,
-                previous_keywords=previous_keywords,
+                options=options,
                 batch_label=batch_label,
+                include_summary=include_summary,
+                include_lines_in_user=include_lines_in_user,
             )
         except Exception as exc:
             logger.warning("YouTube 批次翻譯 %s 呼叫或解析異常（%s），準備降級重試", batch_label, exc)
-            translations, summary, keywords = {}, previous_summary, list(previous_keywords)
+            translations, summary, keywords = {}, "", []
 
         missing_ids = [cid for cid in expected_ids if cid not in translations]
-        lang_ok = (
-            not missing_ids
-            and _check_target_chinese_ratio(batch, translations)
-        )
+        lang_ok = _check_target_chinese_ratio(batch, translations)
         if not missing_ids and lang_ok:
             return translations, summary, keywords
 
@@ -2052,22 +2559,24 @@ class YouTubePipelineService:
             left_map, left_sum, left_kw = await self._translate_batch_with_retry(
                 batch[:mid],
                 system_prompt=system_prompt,
-                previous_summary=previous_summary,
-                previous_keywords=previous_keywords,
+                options=options,
                 batch_label=f"{batch_label}.a",
+                include_summary=include_summary and not summary,
+                include_lines_in_user=include_lines_in_user,
             )
             right_map, right_sum, right_kw = await self._translate_batch_with_retry(
                 batch[mid:],
                 system_prompt=system_prompt,
-                previous_summary=left_sum or previous_summary,
-                previous_keywords=_merge_keywords(previous_keywords, left_kw),
+                options=options,
                 batch_label=f"{batch_label}.b",
+                include_summary=False,
+                include_lines_in_user=include_lines_in_user,
             )
             combined = {**left_map, **right_map}
             return (
                 combined,
-                right_sum or left_sum or summary,
-                _merge_keywords(left_kw, right_kw),
+                summary or left_sum or right_sum,
+                _merge_keywords(keywords, _merge_keywords(left_kw, right_kw)),
             )
 
         # 情況 B：針對漏掉或未翻譯（含漏翻日文假名）的單句逐句降級重試
@@ -2089,13 +2598,14 @@ class YouTubePipelineService:
                 single_map, single_sum, single_kw = await self._invoke_translation_batch(
                     [single_cue],
                     system_prompt=system_prompt,
-                    previous_summary=summary or previous_summary,
-                    previous_keywords=_merge_keywords(previous_keywords, keywords),
+                    options=options,
                     batch_label=f"{batch_label}#id{cid}",
+                    include_summary=False,
+                    include_lines_in_user=include_lines_in_user,
                 )
                 if cid in single_map:
                     translations[cid] = single_map[cid]
-                if single_sum:
+                if not summary and single_sum:
                     summary = single_sum
                 if single_kw:
                     keywords = _merge_keywords(keywords, single_kw)
@@ -2168,12 +2678,16 @@ class YouTubePipelineService:
 
 
 __all__ = [
+    "ANCHOR_PREVIEW_CHARS",
     "DEFAULT_DESCRIPTION_MAX_CHARS",
     "DEFAULT_SEGMENT_DURATION_SECONDS",
     "DEFAULT_TRANSLATION_BATCH_SIZE",
+    "DEFAULT_TRANSLATION_CONCURRENCY",
     "GROQ_MAX_AUDIO_BYTES",
     "GROQ_TRANSCRIPTION_URL",
     "GROQ_WHISPER_MODEL",
+    "IMPLICIT_CACHE_MAX_PREFIX_TOKENS",
+    "IMPLICIT_CACHE_MIN_PREFIX_TOKENS",
     "NEW_AUTO_EN_CUTOFF_DATE",
     "WHISPER_SHORT_DUPLICATE_MAX_SECONDS",
     "CommandResult",
@@ -2192,9 +2706,12 @@ __all__ = [
     "YouTubeVideoInfo",
     "check_auto_english_quality",
     "default_command_runner",
+    "estimate_token_count",
     "filter_whisper_hallucinations",
     "format_srt",
     "format_srt_timestamp",
+    "format_transcript_lines",
+    "parse_pipe_translation_reply",
     "parse_srt",
     "pick_auto_english_lang",
     "pick_manual_subtitle_lang",

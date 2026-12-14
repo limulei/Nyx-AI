@@ -15,6 +15,8 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import hmac
+import json
 import re
 import tempfile
 import time
@@ -27,11 +29,20 @@ from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from nyx.agent import AgentHost, HerdrBridgeError, list_worker_engine_specs
+from nyx.agent import (
+    AgentHost,
+    AgyCliRunner,
+    DualEngineDispatcher,
+    OpsPiRunner,
+    SkillPromoter,
+    ThreeTierRouter,
+    list_worker_engine_specs,
+    load_routing_policy,
+)
 from nyx.characters import CharacterRegistry, load_characters
 from nyx.config import Settings, get_settings
 from nyx.core import (
@@ -39,6 +50,7 @@ from nyx.core import (
     ChatService,
     DailyLLMBudgetGuard,
     DreamCycleScheduler,
+    ExaTrendCollector,
     GeminiSearchTrendCollector,
     MemoryRetrievalGate,
     PostTurnExtractor,
@@ -47,10 +59,18 @@ from nyx.core import (
     TrendRadarService,
     YouTubeDailyQuotaGuard,
     YouTubePipelineService,
+    parse_optional_trend_categories,
     parse_schedule_slots,
     parse_trend_categories,
 )
 from nyx.core.chat_service import ChatTurnResult
+from nyx.core.scheduler_ports import (
+    BaseNotifier,
+    BasePersonalScheduler,
+    DisabledPersonalScheduler,
+    NoopNotifier,
+    build_phase4_reserved_capabilities,
+)
 from nyx.live2d import (
     DEFAULT_FRAMING,
     Live2DBindingStore,
@@ -85,20 +105,44 @@ from nyx.memory import (
 )
 from nyx.memory.media_store import MIME_TO_EXTENSION, MediaStoreError
 from nyx.tools import (
+    ExaSearchClient,
     GeminiWebSearchClient,
     NASMonitorService,
+    SandboxMCPClient,
     ToolRegistry,
     ToolStatusEvent,
+    WebSearchService,
+    create_main_agent_tools,
     create_nas_monitoring_tools,
+    create_sandbox_skill_tools,
     create_web_and_daily_tools,
     create_youtube_tools,
+    refresh_main_agent_delegate_tool,
+    refresh_sandbox_skill_tools,
 )
 from nyx.tools.agent_tools import create_agent_boundary_tools
+from nyx.ops.diun import DiunUpdateStore
+from nyx.ops import (
+    OpsBridgeAuthError,
+    OpsBridgeClient,
+    OpsBridgeCooldownError,
+    OpsBridgeError,
+    OpsBridgeModuleDisabledError,
+    OpsBridgeNotFoundError,
+    OpsBridgeOfflineError,
+)
 from nyx.tts import (
+    BaseTTSLifecycleController,
     BaseTTSProvider,
+    BibiboboVoiceStore,
+    DisabledTTSLifecycleController,
+    FallbackTTSProvider,
     InMemoryAudioCache,
+    TTSLifecycleError,
     TTSSynthesisRequest,
+    create_tts_lifecycle_controller,
     create_tts_provider,
+    synth_bibibobo_wav,
 )
 
 
@@ -150,8 +194,9 @@ class IngestTrendsRequest(BaseModel):
     use_llm: bool = Field(default=True, description="是否使用背景便宜模型做語意歸併（False 改走純規則去重）")
 
 
-AGENT_PROJECT_STATUSES: frozenset[str] = frozenset(
-    {"active", "waiting_approval", "completed", "failed", "archived"}
+AGENT_PROJECT_STATUSES: frozenset[str] = frozenset({"open", "archived"})
+LEGACY_AGENT_PROJECT_STATUSES: frozenset[str] = frozenset(
+    {"open", "active", "waiting_approval", "completed", "failed", "archived"}
 )
 
 
@@ -168,9 +213,9 @@ class UpdateAgentProjectRequest(BaseModel):
     """更新 Agent 項目名稱或狀態（如手動封存並回收 Workspace）的請求格式。"""
 
     title: str | None = Field(default=None, description="更新後的項目標題")
-    status: Literal["active", "waiting_approval", "completed", "failed", "archived"] | None = Field(
+    status: Literal["open", "archived"] | None = Field(
         default=None,
-        description="更新後的項目狀態（設為 archived 會自動回收對應 Herdr Workspace）",
+        description="更新後的二元生命週期狀態（open 為進行中；archived 為封存）",
     )
 
 
@@ -212,7 +257,7 @@ class CreateLLMProfileRequest(BaseModel):
     base_url: str | None = Field(default=None, description="openai_compat 專用 Base URL")
     api_key_ref: str = Field(..., description=".env.secrets 環境變數名稱（例如 GEMINI_API_KEY）")
     thinking_budget: int | None = Field(default=None, description="舊版思考預算（選填，向下相容）")
-    thinking_level: str = Field(default="default", description="舊版欄位保留相容；實際思考程度由槽位路由控制")
+    thinking_level: str = Field(default="low", description="預設思考程度：low / off / medium / high / default（Gemini 3.8/4 自動防呆改為 low）")
     service_tier: str = Field(default="standard", description="處理層級：standard（標準）或 flex（彈性半價）")
     input_price_per_1m: float = Field(default=0.0, ge=0.0)
     cached_price_per_1m: float = Field(default=0.0, ge=0.0)
@@ -267,7 +312,7 @@ class UpdateLLMRoutingRequest(BaseModel):
 
 
 class PatchRuntimeSettingsRequest(BaseModel):
-    """免重啟熱切換執行期開關（外部迷因熱度榜、長期掛機模式）的請求格式。"""
+    """免重啟熱切換執行期開關（外部迷因熱度榜、長期掛機模式與 AGY CLI 模型／思考強度）的請求格式。"""
 
     trend_radar_enabled: bool | None = Field(
         default=None,
@@ -276,6 +321,14 @@ class PatchRuntimeSettingsRequest(BaseModel):
     standby_mode_enabled: bool | None = Field(
         default=None,
         description="是否啟用長期掛機模式（凍結 DreamCycle 日記與核心記憶衰減；解除時自動平移時間補償）",
+    )
+    agy_model: str | None = Field(
+        default=None,
+        description="選填：AGY CLI 執行模型 ID（空字串表跟隨預設，例如 gemini-4-hydrogen-medium）",
+    )
+    agy_effort: str | None = Field(
+        default=None,
+        description="選填：AGY CLI 思考強度（空字串|none|low|medium|high|xhigh|max）",
     )
 
 
@@ -297,11 +350,22 @@ class PutLive2DBindingRequest(BaseModel):
     )
 
 
-def _error_envelope(status_code: int, code: str, message: str) -> JSONResponse:
-    """回傳第 3.1 節統一錯誤信封（絕不暴露 traceback 或金鑰）。"""
+def _error_envelope(
+    status_code: int,
+    code: str,
+    message: str,
+    *,
+    extra: dict[str, Any] | None = None,
+    headers: dict[str, str] | None = None,
+) -> JSONResponse:
+    """回傳第 3.1 節統一錯誤信封（絕不暴露 traceback、金鑰或區網拓撲）。"""
+    err: dict[str, Any] = {"code": code, "message": message}
+    if extra:
+        err.update(extra)
     return JSONResponse(
         status_code=status_code,
-        content={"error": {"code": code, "message": message}},
+        content={"error": err},
+        headers=headers,
     )
 
 
@@ -448,6 +512,9 @@ class AppContainer:
     nas_monitor: NASMonitorService | None = None
     incognito_store: IncognitoSessionStore = field(default_factory=IncognitoSessionStore)
     tts_client: BaseTTSProvider | None = None
+    bibibobo_store: BibiboboVoiceStore = field(default_factory=BibiboboVoiceStore)
+    ops_bridge: OpsBridgeClient | None = None
+    tts_lifecycle: BaseTTSLifecycleController = field(default_factory=DisabledTTSLifecycleController)
     audio_cache: InMemoryAudioCache = field(default_factory=InMemoryAudioCache)
     agent_host: AgentHost | None = None
     llm_router: LLMRouter | None = None
@@ -455,6 +522,10 @@ class AppContainer:
     youtube_pipeline: YouTubePipelineService | None = None
     live2d_inspector: Live2DModelInspector | None = None
     live2d_binding_store: Live2DBindingStore | None = None
+    search_service: WebSearchService | None = None
+    sandbox_mcp_client: SandboxMCPClient | None = None
+    personal_scheduler: BasePersonalScheduler = field(default_factory=DisabledPersonalScheduler)
+    notifier: BaseNotifier = field(default_factory=NoopNotifier)
 
 
 def _get_container(app: FastAPI) -> AppContainer:
@@ -485,14 +556,17 @@ def create_app(
     provider: BaseLLMProvider | None = None,
     summarizer_provider: BaseLLMProvider | None = None,
     tool_registry: ToolRegistry | None = None,
-    search_client: GeminiWebSearchClient | None = None,
+    search_client: WebSearchService | GeminiWebSearchClient | None = None,
     nas_monitor: NASMonitorService | None = None,
     incognito_store: IncognitoSessionStore | None = None,
     tts_client: BaseTTSProvider | None = None,
+    ops_bridge_client: OpsBridgeClient | None = None,
+    tts_lifecycle: BaseTTSLifecycleController | None = None,
     audio_cache: InMemoryAudioCache | None = None,
     agent_host: AgentHost | None = None,
     llm_router: LLMRouter | None = None,
     youtube_pipeline: YouTubePipelineService | None = None,
+    sandbox_mcp_client: SandboxMCPClient | None = None,
     trend_collectors: list[Any] | None = None,
     daily_bg_llm_limit: int = DEFAULT_DAILY_BG_LLM_LIMIT,
     enable_dream_loop: bool = True,
@@ -549,6 +623,8 @@ def create_app(
             effective_llm_router.database,
             default_trend_radar_enabled=resolved_settings.enable_trend_radar,
             default_standby_mode_enabled=False,
+            default_agy_model=resolved_settings.agy_cli_model,
+            default_agy_effort=resolved_settings.agy_cli_effort,
             on_standby_resume=_shift_memories_on_resume,
         )
         await runtime_settings_store.initialize()
@@ -585,22 +661,47 @@ def create_app(
             )
         )
 
-        effective_search_client = search_client
+        owns_search_service = False
+        effective_search_client: WebSearchService | GeminiWebSearchClient | None = search_client
+        effective_search_service: WebSearchService | None = (
+            search_client if isinstance(search_client, WebSearchService) else None
+        )
         if effective_search_client is None:
-            ws_primary, _ = effective_llm_router.resolve_slot_profiles("web_search")
-            has_search_key = bool(resolved_settings.gemini_api_key.strip()) or (
-                ws_primary is not None
-                and ws_primary.provider_type == "gemini"
-                and bool(effective_llm_router.resolve_api_key(ws_primary.api_key_ref))
+            gemini_fallback = GeminiWebSearchClient(
+                api_key=resolved_settings.gemini_api_key,
+                model=resolved_settings.gemini_bg_model.strip() or resolved_settings.gemini_model,
+                fallback_model=resolved_settings.gemini_model,
+                budget_guard=budget_guard,
+                router=effective_llm_router,
+                preferred_profile_id=resolved_settings.web_search_grounding_profile_id,
             )
-            if has_search_key:
-                effective_search_client = GeminiWebSearchClient(
-                    api_key=resolved_settings.gemini_api_key,
-                    model=resolved_settings.gemini_bg_model.strip() or resolved_settings.gemini_model,
-                    fallback_model=resolved_settings.gemini_model,
-                    budget_guard=budget_guard,
+            effective_search_service = WebSearchService(
+                exa_client=ExaSearchClient(
+                    api_key=resolved_settings.exa_api_key,
                     router=effective_llm_router,
-                )
+                ),
+                gemini_fallback=gemini_fallback,
+                router=effective_llm_router,
+                synthesizer_provider=summarizer_provider,
+                chat_daily_guard=DailyLLMBudgetGuard(daily_limit=resolved_settings.exa_daily_chat_limit),
+                trend_daily_guard=DailyLLMBudgetGuard(daily_limit=resolved_settings.exa_daily_trend_limit),
+                monthly_budget_usd=resolved_settings.exa_monthly_budget_usd,
+                trend_monthly_budget_usd=resolved_settings.exa_trend_monthly_budget_usd,
+                search_type=resolved_settings.exa_search_type,
+            )
+            effective_search_client = effective_search_service
+            owns_search_service = True
+
+        owns_ops_bridge = ops_bridge_client is None
+        effective_ops_bridge = (
+            ops_bridge_client
+            if ops_bridge_client is not None
+            else OpsBridgeClient(
+                base_url=resolved_settings.ops_bridge_url,
+                token=resolved_settings.ops_bridge_token,
+                timeout_seconds=resolved_settings.ops_bridge_timeout_sec,
+            )
+        )
 
         effective_nas_monitor = nas_monitor
         if effective_nas_monitor is None:
@@ -611,6 +712,7 @@ def create_app(
                 disk_mounts=resolved_settings.nas_disk_mounts,
                 docker_proxy_url=resolved_settings.nas_docker_proxy_url,
                 host_health_path=resolved_settings.resolved_nas_host_health_path,
+                ops_bridge=effective_ops_bridge,
             )
 
         # 初始化獨立 AgentHost（使用獨立 agent.db，與 nyx.db 徹底分檔隔離）
@@ -626,15 +728,41 @@ def create_app(
 
         effective_agent_host = agent_host
         if effective_agent_host is None:
+            resolved_routing_policy_path = resolved_settings._resolve_path(
+                resolved_settings.routing_policy_path
+            )
+            dual_dispatcher: DualEngineDispatcher | None = None
+            if resolved_settings.enable_dual_engine_runners:
+                policy_cfg = load_routing_policy(resolved_routing_policy_path)
+                router_inst = ThreeTierRouter(policy_cfg, classifier_llm=bg_provider)
+                pi_ext_path = resolved_settings._resolve_path(resolved_settings.ops_pi_extension_path)
+                bridge_for_runners = effective_ops_bridge if effective_ops_bridge.is_configured else None
+                dual_dispatcher = DualEngineDispatcher(
+                    router=router_inst,
+                    pi_runner=OpsPiRunner(
+                        pi_bin=resolved_settings.ops_pi_bin,
+                        extension_path=pi_ext_path if pi_ext_path.is_file() else None,
+                        project_root=resolved_settings.project_root,
+                        ssot_root=resolved_settings.nyx_ssot_root,
+                        ops_bridge=bridge_for_runners,
+                    ),
+                    agy_runner=AgyCliRunner(
+                        agy_bin=resolved_settings.agy_cli_bin,
+                        project_root=resolved_settings.project_root,
+                        ssot_root=resolved_settings.nyx_ssot_root,
+                        model_getter=lambda: runtime_settings_store.snapshot.agy_model,
+                        effort_getter=lambda: runtime_settings_store.snapshot.agy_effort,
+                        ops_bridge=bridge_for_runners,
+                    ),
+                )
             effective_agent_host = AgentHost(
                 db_path=effective_agent_db_path,
                 llm_provider=agent_llm_provider,
                 bg_llm_provider=bg_provider,
-                bridge_url=resolved_settings.agent_bridge_url,
-                bridge_token=resolved_settings.agent_bridge_token,
                 allowed_cwds=resolved_settings.agent_allowed_cwds,
-                workspace_idle_minutes=resolved_settings.agent_workspace_idle_minutes,
                 custom_high_risk_patterns=resolved_settings.parsed_agent_extra_risk_patterns,
+                dual_dispatcher=dual_dispatcher,
+                routing_policy_path=resolved_routing_policy_path,
             )
         agent_host_was_started = bool(getattr(effective_agent_host, "_started", False))
         await effective_agent_host.start()
@@ -664,36 +792,46 @@ def create_app(
                 ),
             )
 
+        owns_sandbox_mcp = sandbox_mcp_client is None
+        effective_sandbox_mcp: SandboxMCPClient | None = sandbox_mcp_client
+        if effective_sandbox_mcp is None and resolved_settings.sandbox_mcp_url.strip():
+            effective_sandbox_mcp = SandboxMCPClient(resolved_settings.sandbox_mcp_url.strip())
+
         effective_tool_registry = tool_registry
         if effective_tool_registry is None:
-            default_tools = []
-            if resolved_settings.enable_web_tools:
-                default_tools.extend(
-                    create_web_and_daily_tools(
-                        external_store=external_store,
-                        search_client=effective_search_client,
-                        default_location_name=resolved_settings.default_location_name,
-                        default_latitude=resolved_settings.default_latitude,
-                        default_longitude=resolved_settings.default_longitude,
-                    )
-                )
-            if resolved_settings.enable_nas_tools:
-                default_tools.extend(create_nas_monitoring_tools(effective_nas_monitor))
-            if resolved_settings.enable_agent_tools and effective_agent_host is not None:
-                default_tools.extend(create_agent_boundary_tools(effective_agent_host))
-            if resolved_settings.enable_youtube_tools and effective_youtube_pipeline is not None:
-                default_tools.extend(
-                    create_youtube_tools(
-                        pipeline=effective_youtube_pipeline,
-                        external_store=external_store,
-                    )
-                )
-            if default_tools:
-                effective_tool_registry = ToolRegistry(default_tools)
+            # 主 Agent 防 OOC 固定 5 支高階入口（nas_tools 與已發布 Skill 一律收斂至 delegate_to_agent_host）
+            from nyx.sandbox.skill_gateway import SkillExportGateway as _SkillExportGateway
+
+            _startup_skill_root = resolved_settings._resolve_path(resolved_settings.sandbox_skills_root)
+            _startup_skill_gw = _SkillExportGateway(_startup_skill_root, readonly=False)
+            fastapi_app.state.sandbox_skill_gateway = _startup_skill_gw
+            default_tools = create_main_agent_tools(
+                external_store=external_store,
+                search_client=effective_search_client if resolved_settings.enable_web_tools else None,
+                nas_monitor=effective_nas_monitor if resolved_settings.enable_nas_tools else None,
+                agent_host=effective_agent_host if resolved_settings.enable_agent_tools else None,
+                youtube_pipeline=effective_youtube_pipeline if resolved_settings.enable_youtube_tools else None,
+                skill_gateway=_startup_skill_gw,
+                mcp_client=effective_sandbox_mcp,
+                default_location_name=resolved_settings.default_location_name,
+                default_latitude=resolved_settings.default_latitude,
+                default_longitude=resolved_settings.default_longitude,
+            )
+            effective_tool_registry = ToolRegistry(default_tools)
 
         effective_collectors: list[Any]
         if trend_collectors is not None:
             effective_collectors = list(trend_collectors)
+        elif isinstance(effective_search_client, WebSearchService):
+            effective_collectors = [
+                ExaTrendCollector(
+                    effective_search_client,
+                    provider=summarizer_provider,
+                    gemini_categories=parse_optional_trend_categories(
+                        resolved_settings.trend_radar_gemini_categories
+                    ),
+                )
+            ]
         elif effective_search_client is not None and effective_search_client.is_available:
             effective_collectors = [GeminiSearchTrendCollector(effective_search_client)]
         else:
@@ -754,6 +892,40 @@ def create_app(
         if should_run_trend_loop:
             trend_radar_scheduler.start()
 
+        diun_store_inst = DiunUpdateStore(
+            protected_containers=resolved_settings.parsed_ops_protected_containers,
+            persist_path=resolved_settings.resolved_db_path.parent / "diun_updates.json",
+        )
+        fastapi_app.state.diun_update_store = diun_store_inst
+        if effective_agent_host is not None:
+            effective_agent_host.attach_ops_services(
+                ops_bridge=effective_ops_bridge,
+                diun_store=diun_store_inst,
+                protected_containers=resolved_settings.parsed_ops_protected_containers,
+            )
+
+        bibibobo_store = BibiboboVoiceStore(resolved_settings.resolved_db_path.parent / "bibibobo_voices.json")
+
+        # 若曾透過設定介面儲存過 TTS 供應商與端點覆寫，啟動時自動還原避免重啟重置
+        persisted_tts = runtime_settings_store.get_tts_overrides()
+        if persisted_tts:
+            valid_tts_providers = {"bibibobo", "gpt_sovits", "genie", "openai_compat", "disabled"}
+            valid_tts_fallbacks = {"bibibobo", "openai_compat", "disabled"}
+            if persisted_tts.get("tts_provider") in valid_tts_providers:
+                resolved_settings.tts_provider = persisted_tts["tts_provider"]
+            if persisted_tts.get("tts_fallback_provider") in valid_tts_fallbacks:
+                resolved_settings.tts_fallback_provider = persisted_tts["tts_fallback_provider"]
+            if "tts_enabled" in persisted_tts:
+                resolved_settings.tts_enabled = bool(persisted_tts["tts_enabled"])
+            if isinstance(persisted_tts.get("tts_base_url"), str):
+                resolved_settings.tts_base_url = persisted_tts["tts_base_url"].strip()
+            if isinstance(persisted_tts.get("tts_openai_base_url"), str):
+                resolved_settings.tts_openai_base_url = persisted_tts["tts_openai_base_url"].strip()
+            if isinstance(persisted_tts.get("tts_openai_model"), str) and persisted_tts["tts_openai_model"].strip():
+                resolved_settings.tts_openai_model = persisted_tts["tts_openai_model"].strip()
+            if isinstance(persisted_tts.get("tts_openai_voice"), str) and persisted_tts["tts_openai_voice"].strip():
+                resolved_settings.tts_openai_voice = persisted_tts["tts_openai_voice"].strip()
+
         effective_tts_client: BaseTTSProvider
         if tts_client is not None:
             effective_tts_client = tts_client
@@ -762,6 +934,7 @@ def create_app(
                 resolved_settings,
                 registry=registry,
                 api_key_resolver=effective_llm_router.resolve_api_key,
+                bibibobo_store=bibibobo_store,
             )
         effective_audio_cache = (
             audio_cache
@@ -792,6 +965,8 @@ def create_app(
             nas_monitor=effective_nas_monitor,
             incognito_store=effective_incognito_store,
             tts_client=effective_tts_client,
+            bibibobo_store=bibibobo_store,
+            ops_bridge=effective_ops_bridge,
             audio_cache=effective_audio_cache,
             agent_host=effective_agent_host,
             llm_router=effective_llm_router,
@@ -799,12 +974,28 @@ def create_app(
             youtube_pipeline=effective_youtube_pipeline,
             live2d_inspector=live2d_inspector,
             live2d_binding_store=live2d_binding_store,
+            search_service=effective_search_service,
+            sandbox_mcp_client=effective_sandbox_mcp,
         )
+        effective_tts_lifecycle = (
+            tts_lifecycle
+            if tts_lifecycle is not None
+            else create_tts_lifecycle_controller(
+                resolved_settings,
+                ops_client=effective_ops_bridge,
+                tts_provider_getter=lambda: container.tts_client,
+            )
+        )
+        container.tts_lifecycle = effective_tts_lifecycle
+        await effective_tts_lifecycle.start_background_tasks()
         fastapi_app.state.nyx = container
 
         try:
             yield
         finally:
+            await effective_tts_lifecycle.close()
+            if owns_ops_bridge:
+                await effective_ops_bridge.close()
             if effective_youtube_pipeline is not None:
                 await effective_youtube_pipeline.shutdown()
             await trend_radar_scheduler.stop()
@@ -814,7 +1005,12 @@ def create_app(
                 await chat_service.shutdown_background_tasks()
             if (owns_agent_host or not agent_host_was_started) and effective_agent_host is not None:
                 await effective_agent_host.close()
-            await effective_tts_client.close()
+            if container.tts_client is not None:
+                await container.tts_client.close()
+            if owns_search_service and effective_search_service is not None:
+                await effective_search_service.aclose()
+            if owns_sandbox_mcp and effective_sandbox_mcp is not None:
+                await effective_sandbox_mcp.aclose()
             if owns_llm_router and effective_llm_router is not None:
                 await effective_llm_router.close()
             await db.close()
@@ -1001,18 +1197,24 @@ def create_app(
             "emotion_profile": merged,
         }
 
-    @fastapi_app.get("/api/tts/status")
-    async def get_tts_status(request: Request, force: bool = False) -> dict[str, Any]:
-        """查詢 TTS 即時在線狀態、主備援切換狀態、駐留角色與短效快取用量。"""
-        container = _get_container(request.app)
+    async def _build_tts_status_payload(
+        container: AppContainer,
+        *,
+        force: bool = False,
+    ) -> dict[str, Any]:
+        lifecycle_snap = (
+            await container.tts_lifecycle.refresh_state()
+            if (force and container.tts_lifecycle.lifecycle_managed)
+            else container.tts_lifecycle.snapshot()
+        )
         if container.tts_client is None:
-            return {
+            payload: dict[str, Any] = {
                 "provider": "disabled",
                 "fallback_provider": "disabled",
                 "fallback_active": False,
                 "enabled": False,
                 "online": False,
-                "night_mode_unloaded": False,
+                "night_mode_unloaded": bool(lifecycle_snap.auto_slept and lifecycle_snap.container_state == "stopped"),
                 "loaded_character_id": None,
                 "loaded_characters": [],
                 "active_voice": None,
@@ -1024,6 +1226,9 @@ def create_app(
                 "cache_items": container.audio_cache.item_count,
                 "cache_bytes": container.audio_cache.total_bytes,
             }
+            payload.update(lifecycle_snap.to_status_fields())
+            return payload
+
         health = await container.tts_client.check_health(force=force)
         payload = health.to_dict()
         payload.setdefault("provider", container.tts_client.provider_name)
@@ -1035,9 +1240,536 @@ def create_app(
             "fallback_active",
             bool(getattr(container.tts_client, "fallback_active", False)),
         )
+        if lifecycle_snap.auto_slept and lifecycle_snap.container_state == "stopped":
+            payload["night_mode_unloaded"] = True
         payload["cache_items"] = container.audio_cache.item_count
         payload["cache_bytes"] = container.audio_cache.total_bytes
+        payload.update(lifecycle_snap.to_status_fields())
         return payload
+
+    @fastapi_app.get("/api/tts/status")
+    async def get_tts_status(request: Request, force: bool = False) -> dict[str, Any]:
+        """查詢 TTS 即時在線狀態、主備援切換狀態、容器生命週期與短效快取用量。"""
+        container = _get_container(request.app)
+        return await _build_tts_status_payload(container, force=force)
+
+    @fastapi_app.post("/api/tts/power")
+    async def control_tts_power(
+        request: Request,
+        body: dict[str, Any],
+        wait: bool = False,
+        timeout: float = 30.0,
+    ) -> Any:
+        """透過 Host Ops Bridge 控制 TTS 容器開機／休眠／重啟。"""
+        container = _get_container(request.app)
+        action = str(body.get("action") or "").strip().lower()
+        if action not in ("start", "stop", "restart"):
+            return _error_envelope(
+                400,
+                "INVALID_PAYLOAD",
+                "action 必須為 start、stop 或 restart。",
+            )
+        clamped_timeout = max(1.0, min(120.0, float(timeout)))
+        try:
+            snap = await container.tts_lifecycle.power(
+                action,  # type: ignore[arg-type]
+                wait=wait,
+                timeout_sec=clamped_timeout,
+            )
+        except TTSLifecycleError as exc:
+            return _error_envelope(exc.status_code, exc.error_code, str(exc))
+
+        tts_payload = await _build_tts_status_payload(container, force=False)
+        response_body = {
+            "ok": True,
+            "action": action,
+            "container_state": snap.container_state,
+            "lifecycle": snap.to_status_fields(),
+            "tts": tts_payload,
+        }
+        status_code = 200 if wait else 202
+        return JSONResponse(status_code=status_code, content=response_body)
+
+    @fastapi_app.get("/api/tts/config")
+    async def get_tts_config(request: Request, force: bool = False) -> dict[str, Any]:
+        """取得目前 TTS 主／備援供應商設定與即時健康狀態。"""
+        container = _get_container(request.app)
+        s = container.settings
+        health = (
+            await container.tts_client.check_health(force=force)
+            if container.tts_client is not None
+            else None
+        )
+        return {
+            "tts_enabled": s.tts_enabled,
+            "tts_provider": s.tts_provider,
+            "tts_fallback_provider": s.tts_fallback_provider,
+            "tts_base_url": s.tts_base_url,
+            "tts_openai_base_url": s.tts_openai_base_url,
+            "tts_openai_model": s.tts_openai_model,
+            "tts_openai_voice": s.tts_openai_voice,
+            "health": health.to_dict() if health is not None else None,
+        }
+
+    @fastapi_app.post("/api/tts/config")
+    async def update_tts_config(
+        request: Request,
+        body: dict[str, Any],
+    ) -> dict[str, Any]:
+        """即時熱切換 TTS 主／備援供應商與端點設定，不須重啟伺服器。"""
+        container = _get_container(request.app)
+        s = container.settings
+
+        valid_providers = {"bibibobo", "gpt_sovits", "genie", "openai_compat", "disabled"}
+        valid_fallbacks = {"bibibobo", "openai_compat", "disabled"}
+
+        if "tts_provider" in body:
+            prov = str(body["tts_provider"]).strip()
+            if prov not in valid_providers:
+                raise HTTPException(status_code=400, detail=f"不支援的 tts_provider：{prov}")
+            s.tts_provider = prov  # type: ignore[assignment]
+            if prov == "disabled":
+                s.tts_enabled = False
+            elif "tts_enabled" not in body:
+                s.tts_enabled = True
+
+        if "tts_fallback_provider" in body:
+            fb = str(body["tts_fallback_provider"]).strip()
+            if fb not in valid_fallbacks:
+                raise HTTPException(status_code=400, detail=f"不支援的 tts_fallback_provider：{fb}")
+            s.tts_fallback_provider = fb  # type: ignore[assignment]
+
+        if "tts_enabled" in body:
+            s.tts_enabled = bool(body["tts_enabled"])
+        if "tts_base_url" in body:
+            s.tts_base_url = str(body["tts_base_url"]).strip()
+        if "tts_openai_base_url" in body:
+            s.tts_openai_base_url = str(body["tts_openai_base_url"]).strip()
+        if "tts_openai_model" in body and str(body["tts_openai_model"]).strip():
+            s.tts_openai_model = str(body["tts_openai_model"]).strip()
+        if "tts_openai_voice" in body and str(body["tts_openai_voice"]).strip():
+            s.tts_openai_voice = str(body["tts_openai_voice"]).strip()
+
+        old_client = container.tts_client
+        new_client = create_tts_provider(
+            s,
+            registry=container.registry,
+            api_key_resolver=(
+                container.llm_router.resolve_api_key if container.llm_router is not None else None
+            ),
+            bibibobo_store=container.bibibobo_store,
+        )
+        container.tts_client = new_client
+        if old_client is not None:
+            await old_client.close()
+
+        if container.runtime_settings is not None:
+            await container.runtime_settings.save_tts_overrides(
+                {
+                    "tts_enabled": s.tts_enabled,
+                    "tts_provider": s.tts_provider,
+                    "tts_fallback_provider": s.tts_fallback_provider,
+                    "tts_base_url": s.tts_base_url,
+                    "tts_openai_base_url": s.tts_openai_base_url,
+                    "tts_openai_model": s.tts_openai_model,
+                    "tts_openai_voice": s.tts_openai_voice,
+                }
+            )
+
+        health = await new_client.check_health(force=True)
+        return {
+            "ok": True,
+            "tts_enabled": s.tts_enabled,
+            "tts_provider": s.tts_provider,
+            "tts_fallback_provider": s.tts_fallback_provider,
+            "tts_base_url": s.tts_base_url,
+            "tts_openai_base_url": s.tts_openai_base_url,
+            "tts_openai_model": s.tts_openai_model,
+            "tts_openai_voice": s.tts_openai_voice,
+            "health": health.to_dict(),
+        }
+
+    @fastapi_app.get("/api/tts/bibibobo/voices")
+    async def list_bibibobo_voices(request: Request) -> dict[str, Any]:
+        """列出 bibibobo 預設音色與各角色綁定狀態。"""
+        container = _get_container(request.app)
+        char_ids = [c.character_id for c in container.registry.list_all()]
+        return container.bibibobo_store.list_summary(character_ids=char_ids)
+
+    @fastapi_app.post("/api/tts/bibibobo/voices/{target}")
+    async def upload_bibibobo_voice(
+        request: Request,
+        target: str,
+        body: dict[str, Any],
+    ) -> dict[str, Any]:
+        """上傳並綁定指定角色（或 `_default`）的 bibibobo 聲線 JSON。"""
+        container = _get_container(request.app)
+        raw_profile = body.get("voice_config", body)
+        try:
+            saved = container.bibibobo_store.set_voice(target, raw_profile)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        char_ids = [c.character_id for c in container.registry.list_all()]
+        return {
+            "ok": True,
+            "target": target,
+            "saved": saved,
+            "summary": container.bibibobo_store.list_summary(character_ids=char_ids),
+        }
+
+    @fastapi_app.delete("/api/tts/bibibobo/voices/{character_id}")
+    async def delete_bibibobo_voice(
+        request: Request,
+        character_id: str,
+    ) -> dict[str, Any]:
+        """解除指定角色的 bibibobo 綁定（退回 `_default` 預設聲線）。"""
+        container = _get_container(request.app)
+        if character_id == "_default":
+            raise HTTPException(status_code=400, detail="無法刪除預設音色 _default")
+        removed = container.bibibobo_store.unbind_character(character_id)
+        char_ids = [c.character_id for c in container.registry.list_all()]
+        return {
+            "ok": True,
+            "removed": removed,
+            "summary": container.bibibobo_store.list_summary(character_ids=char_ids),
+        }
+
+    @fastapi_app.post("/api/tts/bibibobo/preview")
+    async def preview_bibibobo_voice(
+        request: Request,
+        body: dict[str, Any],
+    ) -> Response:
+        """即時試聽指定角色與情緒的 bibibobo 合成音訊。"""
+        container = _get_container(request.app)
+        character_id = str(body.get("character_id") or "_default").strip()
+        emotion = str(body.get("emotion") or "NEUTRAL").strip()
+        text = str(body.get("text") or "你好，這是 bibibobo 低消耗語音測試。").strip()
+        params, _, _ = container.bibibobo_store.resolve_emotion_params(character_id, emotion)
+        wav_bytes = await asyncio.to_thread(synth_bibibobo_wav, text, params)
+        return Response(content=wav_bytes, media_type="audio/wav")
+
+    # ==================================================================
+    # 純控制面 Ops 維運端點：內網 WOL 裝置喚醒（嚴禁入腦、嚴禁寫入任何 DB）
+    # ==================================================================
+
+    @fastapi_app.get("/api/ops/wol/devices")
+    async def list_ops_wol_devices(request: Request) -> dict[str, Any]:
+        """取得白名單 WOL 裝置清單（未啟用或 Bridge 離線時優雅降級，絕不報 500）。"""
+        container = _get_container(request.app)
+        client = container.ops_bridge
+        if client is None or not client.is_configured:
+            return {"enabled": False, "available": False, "devices": []}
+        try:
+            devices = await client.wol_list_devices()
+        except OpsBridgeModuleDisabledError:
+            return {"enabled": False, "available": True, "devices": []}
+        except OpsBridgeError:
+            return {"enabled": False, "available": False, "devices": []}
+        return {
+            "enabled": True,
+            "available": True,
+            "devices": [d.to_dict() for d in devices],
+        }
+
+    @fastapi_app.get("/api/ops/wol/{device_id}/status")
+    async def get_ops_wol_device_status(
+        device_id: str,
+        request: Request,
+        force: bool = False,
+    ) -> Any:
+        """查詢指定白名單裝置的在線狀態與冷卻秒數（不入腦、不入庫）。"""
+        container = _get_container(request.app)
+        client = container.ops_bridge
+        if client is None or not client.is_configured:
+            return _error_envelope(503, "OPS_BRIDGE_DISABLED", "尚未設定 OPS_BRIDGE_URL，Ops Bridge 未啟用。")
+        try:
+            status = await client.wol_status(device_id, force=force)
+        except OpsBridgeOfflineError:
+            return _error_envelope(503, "OPS_BRIDGE_UNAVAILABLE", "無法連線至宿主機 Ops Bridge。")
+        except OpsBridgeAuthError:
+            return _error_envelope(503, "OPS_BRIDGE_UNAVAILABLE", "宿主機 Ops Bridge 驗證失敗，請檢查設定。")
+        except OpsBridgeModuleDisabledError:
+            return _error_envelope(503, "WOL_DISABLED", "宿主機 Ops Bridge 尚未啟用 WOL 模組。")
+        except OpsBridgeNotFoundError:
+            return _error_envelope(404, "DEVICE_NOT_FOUND", f"找不到白名單裝置 '{device_id}'。")
+        except OpsBridgeError:
+            return _error_envelope(502, "WOL_SEND_FAILED", f"查詢裝置 '{device_id}' 狀態失敗。")
+        return status.to_dict()
+
+    @fastapi_app.post("/api/ops/wol/{device_id}/wake")
+    async def wake_ops_wol_device(device_id: str, request: Request) -> Any:
+        """觸發指定白名單裝置 WOL 開機（純控制面 202 Accepted，不入腦、不入庫）。"""
+        container = _get_container(request.app)
+        client = container.ops_bridge
+        if client is None or not client.is_configured:
+            return _error_envelope(503, "OPS_BRIDGE_DISABLED", "尚未設定 OPS_BRIDGE_URL，Ops Bridge 未啟用。")
+        try:
+            result = await client.wol_wake(device_id)
+        except OpsBridgeOfflineError:
+            return _error_envelope(503, "OPS_BRIDGE_UNAVAILABLE", "無法連線至宿主機 Ops Bridge。")
+        except OpsBridgeAuthError:
+            return _error_envelope(503, "OPS_BRIDGE_UNAVAILABLE", "宿主機 Ops Bridge 驗證失敗，請檢查設定。")
+        except OpsBridgeModuleDisabledError:
+            return _error_envelope(503, "WOL_DISABLED", "宿主機 Ops Bridge 尚未啟用 WOL 模組。")
+        except OpsBridgeNotFoundError:
+            return _error_envelope(404, "DEVICE_NOT_FOUND", f"找不到白名單裝置 '{device_id}'。")
+        except OpsBridgeCooldownError as exc:
+            return _error_envelope(
+                429,
+                "WOL_COOLDOWN_ACTIVE",
+                f"裝置 '{device_id}' 處於喚醒冷卻中，請於 {exc.cooldown_remaining_sec} 秒後再試。",
+                extra={"cooldown_remaining_sec": exc.cooldown_remaining_sec},
+                headers={"Retry-After": str(exc.cooldown_remaining_sec)},
+            )
+        except OpsBridgeError:
+            return _error_envelope(502, "WOL_SEND_FAILED", f"發送裝置 '{device_id}' 喚醒封包失敗。")
+        return JSONResponse(status_code=202, content=result.to_dict())
+
+    # ==================================================================
+    # Phase 2：DIUN Webhook 集中更新偵測與 Docker L1/L2 維運代理端點
+    # ==================================================================
+
+    def _get_diun_store(app_obj: FastAPI) -> DiunUpdateStore:
+        store = getattr(app_obj.state, "diun_update_store", None)
+        if store is None:
+            container = _get_container(app_obj)
+            persist_path = container.settings.resolved_db_path.parent / "diun_updates.json"
+            store = DiunUpdateStore(
+                protected_containers=container.settings.parsed_ops_protected_containers,
+                persist_path=persist_path,
+            )
+            app_obj.state.diun_update_store = store
+        return store
+
+    @fastapi_app.post("/api/ops/diun/webhook")
+    async def receive_diun_webhook(request: Request, body: dict[str, Any]) -> Any:
+        """接收 crazymax/diun Webhook 更新通知並集中納入待人工核准佇列（預設 fail-closed）。"""
+        container = _get_container(request.app)
+        expected_tok = (container.settings.diun_webhook_token or "").strip()
+        if not expected_tok:
+            return _error_envelope(
+                503,
+                "DIUN_WEBHOOK_DISABLED",
+                "尚未設定 DIUN_WEBHOOK_TOKEN，為確保安全已拒絕未驗證之 DIUN Webhook 請求。",
+            )
+        auth = (request.headers.get("Authorization") or "").strip()
+        parts = auth.split(None, 1)
+        provided = parts[1].strip() if len(parts) == 2 and parts[0].lower() == "bearer" else ""
+        if not provided or not hmac.compare_digest(provided.encode("utf-8"), expected_tok.encode("utf-8")):
+            return _error_envelope(401, "UNAUTHORIZED", "DIUN Webhook 驗證失敗。")
+        store = _get_diun_store(request.app)
+        try:
+            notice = store.ingest_webhook(body)
+        except ValueError as exc:
+            return _error_envelope(400, "INVALID_PAYLOAD", str(exc))
+        return JSONResponse(status_code=202, content={"accepted": True, "notice": notice.to_dict()})
+
+    @fastapi_app.get("/api/ops/diun/updates")
+    async def list_diun_updates(request: Request, pending_only: bool = False) -> dict[str, Any]:
+        """列出 DIUN 推送的待核准映像更新通知清單。"""
+        store = _get_diun_store(request.app)
+        return {
+            "protected_containers": list(_get_container(request.app).settings.parsed_ops_protected_containers),
+            "updates": store.list_notices(only_pending=pending_only),
+        }
+
+    @fastapi_app.post("/api/ops/diun/updates/{notice_id}/dismiss")
+    async def dismiss_diun_update(notice_id: str, request: Request) -> Any:
+        """將指定的 DIUN 更新通知標記為已忽略（dismissed）。"""
+        updated = _get_diun_store(request.app).mark_state(notice_id, "dismissed")
+        if updated is None:
+            return _error_envelope(404, "NOT_FOUND", f"找不到更新通知 '{notice_id}'。")
+        return {"notice": updated.to_dict()}
+
+    @fastapi_app.get("/api/ops/docker/{service_id}/logs")
+    async def ops_docker_logs(service_id: str, request: Request, tail: int = 100) -> Any:
+        """L0 唯讀：取得白名單容器已脫敏日誌。"""
+        container = _get_container(request.app)
+        client = container.ops_bridge
+        if client is None or not client.is_configured:
+            return _error_envelope(503, "OPS_BRIDGE_DISABLED", "尚未設定 OPS_BRIDGE_URL，Ops Bridge 未啟用。")
+        try:
+            return await client.docker_logs(service_id, tail=tail)
+        except OpsBridgeOfflineError:
+            return _error_envelope(503, "OPS_BRIDGE_UNAVAILABLE", "無法連線至宿主機 Ops Bridge。")
+        except OpsBridgeError as exc:
+            return _error_envelope(int(exc.status_code or 502), exc.error_code, str(exc))
+
+    @fastapi_app.get("/api/ops/docker/{service_id}/stats")
+    async def ops_docker_stats(service_id: str, request: Request) -> Any:
+        """L0 唯讀：取得白名單容器即時 CPU／RAM 資源佔用快照。"""
+        container = _get_container(request.app)
+        client = container.ops_bridge
+        if client is None or not client.is_configured:
+            return _error_envelope(503, "OPS_BRIDGE_DISABLED", "尚未設定 OPS_BRIDGE_URL，Ops Bridge 未啟用。")
+        try:
+            return await client.docker_stats(service_id)
+        except OpsBridgeOfflineError:
+            return _error_envelope(503, "OPS_BRIDGE_UNAVAILABLE", "無法連線至宿主機 Ops Bridge。")
+        except OpsBridgeError as exc:
+            return _error_envelope(int(exc.status_code or 502), exc.error_code, str(exc))
+
+    @fastapi_app.post("/api/ops/docker/{service_id}/auto-heal")
+    async def ops_docker_auto_heal(service_id: str, request: Request, body: dict[str, Any] | None = None) -> Any:
+        """觸發 L1 自動巡檢重啟（受 manual_stopped 防呆與 30 分鐘 2 次熔斷保護）。"""
+        container = _get_container(request.app)
+        client = container.ops_bridge
+        if client is None or not client.is_configured:
+            return _error_envelope(503, "OPS_BRIDGE_DISABLED", "尚未設定 OPS_BRIDGE_URL，Ops Bridge 未啟用。")
+        timeout_sec = int((body or {}).get("timeout_sec", 10))
+        try:
+            data = await client.docker_auto_heal(service_id, timeout_sec=timeout_sec)
+        except OpsBridgeOfflineError:
+            return _error_envelope(503, "OPS_BRIDGE_UNAVAILABLE", "無法連線至宿主機 Ops Bridge。")
+        except OpsBridgeError as exc:
+            return _error_envelope(int(exc.status_code or 502), exc.error_code, str(exc))
+        return data
+
+    @fastapi_app.post("/api/ops/docker/{service_id}/update")
+    async def ops_docker_update(service_id: str, request: Request, body: dict[str, Any]) -> Any:
+        """觸發 L2 容器更新（強制人工核准＋60 秒 Healthcheck 失敗自動以舊 Digest Rollback）。"""
+        container = _get_container(request.app)
+        client = container.ops_bridge
+        if client is None or not client.is_configured:
+            return _error_envelope(503, "OPS_BRIDGE_DISABLED", "尚未設定 OPS_BRIDGE_URL，Ops Bridge 未啟用。")
+        if service_id in set(container.settings.parsed_ops_protected_containers):
+            return _error_envelope(403, "PROTECTED_CONTAINER", f"容器 '{service_id}' 位於受保護名單，禁止自動更新。")
+        approved = bool(body.get("approved", False))
+        if not approved:
+            return _error_envelope(403, "UPDATE_APPROVAL_REQUIRED", "L2 更新必須經人工核准（approved=true）。")
+        image = str(body.get("image") or "").strip()
+        health_timeout_sec = int(body.get("health_timeout_sec", 60))
+        try:
+            data = await client.docker_update(
+                service_id,
+                image=image,
+                approved=True,
+                health_timeout_sec=health_timeout_sec,
+            )
+        except OpsBridgeOfflineError:
+            return _error_envelope(503, "OPS_BRIDGE_UNAVAILABLE", "無法連線至宿主機 Ops Bridge。")
+        except OpsBridgeError as exc:
+            return _error_envelope(int(exc.status_code or 502), exc.error_code, str(exc))
+        notice_id = str(body.get("notice_id") or "").strip()
+        if notice_id and data.get("updated"):
+            _get_diun_store(request.app).mark_state(notice_id, "applied")
+        return data
+
+    # ==================================================================
+    # Phase 3：Nyx 零憑證 LLM Proxy（Tool Calling / SSE / 真實計量 / Fail-Closed）與 Skill 審核 API
+    # ==================================================================
+
+    def _get_skill_gateway(app_obj: FastAPI) -> Any:
+        gw = getattr(app_obj.state, "sandbox_skill_gateway", None)
+        if gw is None:
+            from nyx.sandbox.skill_gateway import SkillExportGateway
+
+            container = _get_container(app_obj)
+            root = container.settings._resolve_path(container.settings.sandbox_skills_root)
+            gw = SkillExportGateway(root, readonly=False)
+            app_obj.state.sandbox_skill_gateway = gw
+        return gw
+
+    def _sync_published_skills_to_registry(app_obj: FastAPI) -> None:
+        """核准發布或下架 Skill 後，熱刷新 `delegate_to_agent_host` 說明中的可用 Skill 目錄（鎖定主 Agent 僅 5 支工具）。"""
+        container = getattr(app_obj.state, "nyx", None)
+        if container is None or container.tool_registry is None:
+            return
+        try:
+            gw = _get_skill_gateway(app_obj)
+            if "delegate_to_agent_host" in container.tool_registry:
+                refresh_main_agent_delegate_tool(
+                    container.tool_registry,
+                    external_store=container.external_store,
+                    search_client=container.search_service,
+                    nas_monitor=container.nas_monitor if container.settings.enable_nas_tools else None,
+                    agent_host=container.agent_host if container.settings.enable_agent_tools else None,
+                    youtube_pipeline=container.youtube_pipeline if container.settings.enable_youtube_tools else None,
+                    skill_gateway=gw,
+                    mcp_client=container.sandbox_mcp_client,
+                    default_location_name=container.settings.default_location_name,
+                    default_latitude=container.settings.default_latitude,
+                    default_longitude=container.settings.default_longitude,
+                )
+            else:
+                refresh_sandbox_skill_tools(container.tool_registry, gw)
+        except Exception:
+            logger.warning("刷新主 Agent published Skill 工具目錄失敗", exc_info=True)
+
+    @fastapi_app.get("/api/sandbox/skills")
+    async def list_sandbox_skills(request: Request) -> dict[str, Any]:
+        """列出沙盒 staging（待審核）與 published（已發布）之 Skill 清單。"""
+        gw = _get_skill_gateway(request.app)
+        return {
+            "staging": [s.to_dict() for s in gw.list_skills(stage="staging")],
+            "published": [s.to_dict() for s in gw.list_skills(stage="published")],
+        }
+
+    @fastapi_app.get("/api/sandbox/skills/{stage}/{skill_id}")
+    async def inspect_sandbox_skill(stage: str, skill_id: str, request: Request) -> Any:
+        """唯讀預覽指定 staging / published Skill 的 SKILL.md、manifest.json 與 tool.py 內容。"""
+        clean_stage = stage.strip().lower()
+        if clean_stage not in ("staging", "published"):
+            return _error_envelope(400, "INVALID_STAGE", "stage 僅支援 staging 或 published。")
+        gw = _get_skill_gateway(request.app)
+        base_dir = gw.staging_dir if clean_stage == "staging" else gw.published_dir
+        try:
+            skill_dir = gw._safe_child(base_dir, skill_id)
+        except ValueError as exc:
+            return _error_envelope(400, "INVALID_SKILL_ID", str(exc))
+        if not skill_dir.is_dir():
+            return _error_envelope(404, "SKILL_NOT_FOUND", f"{clean_stage} 區找不到 Skill：{skill_id}")
+        files: dict[str, str] = {}
+        for fname in ("SKILL.md", "manifest.json", "tool.py"):
+            fpath = skill_dir / fname
+            if fpath.is_file():
+                try:
+                    files[fname] = fpath.read_text(encoding="utf-8")[:16000]
+                except OSError:
+                    files[fname] = ""
+        return {"stage": clean_stage, "skill_id": skill_id, "files": files}
+
+    @fastapi_app.post("/api/sandbox/skills/{skill_id}/approve")
+    async def approve_sandbox_skill(skill_id: str, request: Request) -> Any:
+        """人工核准並靜態掃描待審 Tool／Skill，原子發布至 published 唯讀區並即時熱掛載給主 Agent。"""
+        gw = _get_skill_gateway(request.app)
+        promoter = SkillPromoter(gw)
+        try:
+            report, art = promoter.promote(skill_id)
+        except FileNotFoundError as exc:
+            return _error_envelope(404, "SKILL_NOT_FOUND", str(exc))
+        except ValueError as exc:
+            return _error_envelope(400, "SKILL_AUDIT_FAILED", str(exc))
+        _sync_published_skills_to_registry(request.app)
+        return {"approved": True, "skill": art.to_dict(), "report": report.to_dict()}
+
+    @fastapi_app.post("/api/sandbox/skills/{skill_id}/reject")
+    async def reject_sandbox_skill(skill_id: str, request: Request) -> Any:
+        """人工拒絕並移除 staging 區之待審 Skill。"""
+        gw = _get_skill_gateway(request.app)
+        try:
+            removed = gw.reject_skill(skill_id)
+        except ValueError as exc:
+            return _error_envelope(400, "INVALID_SKILL_ID", str(exc))
+        if not removed:
+            return _error_envelope(404, "SKILL_NOT_FOUND", f"staging 區找不到 Skill：{skill_id}")
+        return {"rejected": True, "skill_id": skill_id}
+
+    @fastapi_app.delete("/api/sandbox/skills/published/{skill_id}")
+    async def delete_published_sandbox_skill(skill_id: str, request: Request) -> Any:
+        """下架已發布的 Skill 並即時自組態刷新主 Agent 工具清單。"""
+        import shutil as _shutil
+
+        gw = _get_skill_gateway(request.app)
+        try:
+            target = gw._safe_child(gw.published_dir, skill_id)
+        except ValueError as exc:
+            return _error_envelope(400, "INVALID_SKILL_ID", str(exc))
+        if not target.exists():
+            return _error_envelope(404, "SKILL_NOT_FOUND", f"published 區找不到 Skill：{skill_id}")
+        _shutil.rmtree(target)
+        _sync_published_skills_to_registry(request.app)
+        return {"deleted": True, "skill_id": skill_id}
 
     # ==================================================================
     # 開源 API 規範收斂：統一能力探測與 LLM 維運／熱切換／Token 監控端點
@@ -1092,7 +1824,8 @@ def create_app(
             "characters": live2d_characters,
         }
 
-        # 3. TTS 能力
+        # 3. TTS 能力（含容器生命週期狀態）
+        lifecycle_snap = container.tts_lifecycle.snapshot()
         if container.tts_client is not None:
             tts_health = await container.tts_client.check_health(force=False)
             tts_info = {
@@ -1101,7 +1834,13 @@ def create_app(
                 "fallback_active": tts_health.fallback_active,
                 "enabled": tts_health.enabled,
                 "available": tts_health.online,
-                "night_mode_unloaded": tts_health.night_mode_unloaded,
+                "night_mode_unloaded": bool(
+                    tts_health.night_mode_unloaded
+                    or (lifecycle_snap.auto_slept and lifecycle_snap.container_state == "stopped")
+                ),
+                "lifecycle_managed": lifecycle_snap.lifecycle_managed,
+                "container_state": lifecycle_snap.container_state,
+                "auto_sleep_sec": lifecycle_snap.auto_sleep_sec,
                 "detail": tts_health.error,
             }
         else:
@@ -1112,7 +1851,24 @@ def create_app(
                 "enabled": False,
                 "available": False,
                 "night_mode_unloaded": False,
+                "lifecycle_managed": lifecycle_snap.lifecycle_managed,
+                "container_state": lifecycle_snap.container_state,
+                "auto_sleep_sec": lifecycle_snap.auto_sleep_sec,
                 "detail": "TTS 尚未初始化",
+            }
+
+        # 3.5 Host Ops Bridge 能力
+        ops_health = None
+        if container.ops_bridge is not None:
+            ops_health = await container.ops_bridge.health()
+            ops_bridge_info = ops_health.to_capability_dict()
+        else:
+            ops_bridge_info = {
+                "enabled": False,
+                "available": False,
+                "protocol_version": "1.0",
+                "capabilities": {"docker": [], "wol": [], "agent_exec": []},
+                "detail": "尚未設定 OPS_BRIDGE_URL",
             }
 
         # 4. Tools 能力（含二進位依賴檢查）
@@ -1122,30 +1878,64 @@ def create_app(
             else []
         )
 
-        # 5. AgentHost / Bridge / 工具人引擎能力
+        # 5. AgentHost / 雙引擎能力（已徹底拔除舊版 Herdr Bridge）
         engine_specs = [spec.to_dict() for spec in list_worker_engine_specs()]
         if container.agent_host is not None:
-            bridge = container.agent_host._bridge
-            bridge_health = await bridge.check_health()
-            agent_host_info = {
-                "enabled": bridge.is_configured,
-                "bridge": bridge.bridge_name,
-                "protocol_version": bridge.protocol_version,
-                "available": bool(bridge_health.ok and bridge_health.herdr_alive),
-                "herdr_version": bridge_health.herdr_version,
-                "active_engines": list(bridge_health.supported_engines),
-                "engine_specs": engine_specs,
-                "detail": bridge_health.error,
-            }
+            if container.agent_host.dual_engine_enabled:
+                uses_ops = bool(container.ops_bridge is not None and container.ops_bridge.is_configured)
+                if uses_ops and ops_health is not None:
+                    ops_engines = ops_health.agent_exec_engines()
+                    agent_host_info = {
+                        "enabled": True,
+                        "bridge": "ops_bridge",
+                        "protocol_version": ops_health.protocol_version,
+                        "available": bool(ops_health.ok and bool(ops_engines)),
+                        "active_engines": ops_engines or ["pi", "agy"],
+                        "engine_specs": engine_specs,
+                        "dual_engine_enabled": True,
+                        "routing_policy_version": container.agent_host.router.policy.version,
+                        "skills_catalog": dict(container.agent_host.router.policy.skill_paths),
+                        "detail": ops_health.error if not ops_health.ok else (
+                            None if ops_engines else "Ops Bridge 尚未啟用 agent_exec 模組"
+                        ),
+                    }
+                else:
+                    agent_host_info = {
+                        "enabled": True,
+                        "bridge": "local_subprocess",
+                        "protocol_version": "1.0",
+                        "available": True,
+                        "active_engines": ["pi", "agy"],
+                        "engine_specs": engine_specs,
+                        "dual_engine_enabled": True,
+                        "routing_policy_version": container.agent_host.router.policy.version,
+                        "skills_catalog": dict(container.agent_host.router.policy.skill_paths),
+                        "detail": None,
+                    }
+            else:
+                agent_host_info = {
+                    "enabled": False,
+                    "bridge": "disabled",
+                    "protocol_version": "1.0",
+                    "available": False,
+                    "active_engines": [],
+                    "engine_specs": engine_specs,
+                    "dual_engine_enabled": False,
+                    "routing_policy_version": container.agent_host.router.policy.version,
+                    "skills_catalog": dict(container.agent_host.router.policy.skill_paths),
+                    "detail": "雙引擎執行器未啟用（請設定 ENABLE_DUAL_ENGINE_RUNNERS=true）",
+                }
         else:
             agent_host_info = {
                 "enabled": False,
                 "bridge": "disabled",
                 "protocol_version": "1.0",
                 "available": False,
-                "herdr_version": "",
                 "active_engines": [],
                 "engine_specs": engine_specs,
+                "dual_engine_enabled": False,
+                "routing_policy_version": "2.0",
+                "skills_catalog": {},
                 "detail": "AgentHost 尚未初始化",
             }
 
@@ -1154,8 +1944,13 @@ def create_app(
             "llm_slots": llm_slots,
             "live2d": live2d_info,
             "tts": tts_info,
+            "ops_bridge": ops_bridge_info,
             "tools": tools_info,
             "agent_host": agent_host_info,
+            "phase4_reserved": build_phase4_reserved_capabilities(
+                personal_scheduler=container.personal_scheduler,
+                notifier=container.notifier,
+            ),
             "runtime": (
                 container.runtime_settings.snapshot.to_dict()
                 if container.runtime_settings is not None
@@ -1180,16 +1975,37 @@ def create_app(
         container = _get_container(request.app)
         if container.runtime_settings is None:
             return _error_envelope(503, "RUNTIME_SETTINGS_UNAVAILABLE", "執行期開關存儲尚未初始化。")
-        if payload.trend_radar_enabled is None and payload.standby_mode_enabled is None:
+        if (
+            payload.trend_radar_enabled is None
+            and payload.standby_mode_enabled is None
+            and payload.agy_model is None
+            and payload.agy_effort is None
+        ):
             return _error_envelope(
                 400,
                 "INVALID_PAYLOAD",
-                "請至少提供 trend_radar_enabled 或 standby_mode_enabled 其中一項欄位。",
+                "請至少提供 trend_radar_enabled、standby_mode_enabled、agy_model 或 agy_effort 其中一項欄位。",
             )
-        updated = await container.runtime_settings.update(
-            trend_radar_enabled=payload.trend_radar_enabled,
-            standby_mode_enabled=payload.standby_mode_enabled,
-        )
+        if payload.agy_model is not None:
+            cleaned_model = payload.agy_model.strip()
+            if cleaned_model and not re.match(r"^[A-Za-z0-9._:/-]{1,80}$", cleaned_model):
+                return _error_envelope(
+                    400,
+                    "INVALID_PAYLOAD",
+                    "agy_model 格式無效（僅允許英數與 . _ : / -，上限 80 字元）。",
+                )
+        try:
+            updated = await container.runtime_settings.update(
+                trend_radar_enabled=payload.trend_radar_enabled,
+                standby_mode_enabled=payload.standby_mode_enabled,
+                agy_model=payload.agy_model,
+                agy_effort=payload.agy_effort,
+            )
+        except ValueError as exc:
+            return _error_envelope(400, "INVALID_PAYLOAD", str(exc))
+        # 開啟待機模式時背景停止 TTS 容器以釋放記憶體；解除待機維持按需喚醒
+        if payload.standby_mode_enabled is True and container.tts_lifecycle.lifecycle_managed:
+            asyncio.create_task(container.tts_lifecycle.stop_for_standby())
         return {"settings": updated}
 
     def _require_llm_router(container: AppContainer) -> LLMRouter | JSONResponse:
@@ -1434,7 +2250,10 @@ def create_app(
         if isinstance(router_or_err, JSONResponse):
             return router_or_err
         try:
-            return await router_or_err.tracker.get_summary(range_key=range)
+            summary = await router_or_err.tracker.get_summary(range_key=range)
+            if container.search_service is not None:
+                summary["exa_budget"] = await container.search_service.get_exa_budget_status()
+            return summary
         except LLMOpsError as exc:
             return _error_envelope(exc.status_code, exc.code, exc.message)
 
@@ -1477,6 +2296,24 @@ def create_app(
                 "character_id": character_id,
                 "loaded_character_id": None,
             }
+        if container.tts_lifecycle.lifecycle_managed:
+            c_state = container.tts_lifecycle.container_state
+            if c_state == "stopped":
+                asyncio.create_task(container.tts_lifecycle.ensure_started(character_id=character_id))
+                return {
+                    "status": "starting",
+                    "character_id": character_id,
+                    "loaded_character_id": None,
+                    "container_state": "starting",
+                }
+            if c_state == "starting":
+                container.tts_lifecycle.mark_active(character_id=character_id)
+                return {
+                    "status": "starting",
+                    "character_id": character_id,
+                    "loaded_character_id": None,
+                    "container_state": "starting",
+                }
         return await container.tts_client.preload_character(character_id)
 
     @fastapi_app.get("/api/tts/audio/{audio_id}")
@@ -2098,7 +2935,7 @@ def create_app(
 
     @fastapi_app.get("/api/agent/status")
     async def get_agent_status(request: Request) -> dict[str, Any]:
-        """回傳 Herdr Bridge 連線狀態、可用引擎與白名單工作目錄清單。"""
+        """回傳雙引擎執行環境與 Host Ops Bridge 連線狀態、可用引擎與白名單工作目錄清單。"""
         host = _require_agent_host(_get_container(request.app))
         status_obj = await host.get_status()
         return status_obj.model_dump()
@@ -2109,7 +2946,7 @@ def create_app(
         status: str = "all",
         limit: int = 50,
     ) -> dict[str, Any]:
-        """列出 Agent 項目清單（支援 `?status=active,waiting_approval` 或 `all`）。"""
+        """列出 Agent 項目清單（支援 `?status=open`、`archived` 或 `all`，向下相容舊狀態篩選值）。"""
         host = _require_agent_host(_get_container(request.app))
         raw_status = status.strip().lower()
         statuses: list[str] | None
@@ -2117,7 +2954,7 @@ def create_app(
             statuses = None
         else:
             parsed = [s.strip() for s in raw_status.split(",") if s.strip()]
-            invalid = [s for s in parsed if s not in AGENT_PROJECT_STATUSES]
+            invalid = [s for s in parsed if s not in LEGACY_AGENT_PROJECT_STATUSES]
             if invalid:
                 raise HTTPException(
                     status_code=400,
@@ -2156,7 +2993,7 @@ def create_app(
         request: Request,
         jobs_limit: int = 20,
     ) -> dict[str, Any]:
-        """取得單一項目詳情、關聯最新派工紀錄與 Herdr Workspace 存活狀態。"""
+        """取得單一項目詳情、關聯最新派工紀錄與雙引擎執行環境就緒狀態。"""
         host = _require_agent_host(_get_container(request.app))
         clamped_jobs_limit = max(1, min(100, int(jobs_limit)))
         detail = await host.get_project_detail(project_id, jobs_limit=clamped_jobs_limit)
@@ -2170,7 +3007,7 @@ def create_app(
         payload: UpdateAgentProjectRequest,
         request: Request,
     ) -> dict[str, Any]:
-        """更新 Agent 項目標題或狀態（封存為 archived 時自動回收 Herdr Workspace）。"""
+        """更新 Agent 項目標題或狀態（`open` / `archived`）。"""
         host = _require_agent_host(_get_container(request.app))
         if payload.title is None and payload.status is None:
             raise HTTPException(status_code=400, detail="請至少提供 title 或 status 其中一項更新欄位")
@@ -2185,6 +3022,18 @@ def create_app(
         if updated is None:
             raise HTTPException(status_code=404, detail=f"找不到 Agent 項目 #{project_id}")
         return {"project": updated.to_api_dict()}
+
+    @fastapi_app.delete("/api/agent/projects/{project_id}")
+    async def delete_agent_project(
+        project_id: int,
+        request: Request,
+    ) -> dict[str, Any]:
+        """永久刪除指定 Agent 項目聊天室及其對話與派工紀錄。"""
+        host = _require_agent_host(_get_container(request.app))
+        deleted = await host.delete_project(project_id)
+        if not deleted:
+            raise HTTPException(status_code=404, detail=f"找不到 Agent 項目 #{project_id}")
+        return {"deleted": True, "project_id": project_id}
 
     @fastapi_app.get("/api/agent/projects/{project_id}/messages")
     async def list_agent_project_messages(
@@ -2230,8 +3079,6 @@ def create_app(
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        except HerdrBridgeError as exc:
-            raise HTTPException(status_code=503, detail=str(exc)) from exc
         return {"job": job.model_dump()}
 
     @fastapi_app.post("/api/agent/jobs/{job_id}/cancel")
@@ -2345,12 +3192,17 @@ def create_app(
                 except (WebSocketDisconnect, RuntimeError):
                     return False
 
-        async def _run_agent_turn(content: str, preferred_engine: Any) -> None:
+        async def _run_agent_turn(
+            content: str,
+            preferred_engine: Any,
+            dispatch_mode: Any = "orchestrated",
+        ) -> None:
             try:
                 await host.send_message(
                     project_id,
                     content,
                     preferred_engine=preferred_engine,
+                    dispatch_mode=dispatch_mode,
                 )
             except asyncio.CancelledError:
                 raise
@@ -2376,8 +3228,15 @@ def create_app(
                     return
 
             forward_task = asyncio.create_task(_forward_events())
-            # 連線訂閱就緒後，若最新訊息為尚未執行的初始 user 需求，自動啟動該輪協調（內建防重複）
-            await host.trigger_pending_initial_turn(project_id)
+            # 連線訂閱就緒後，若最新訊息為尚未執行的初始 user 需求，依 WS 參數（前端預設 direct）自動啟動首輪
+            raw_ws_mode = str(websocket.query_params.get("dispatch_mode") or "").strip().lower()
+            initial_dispatch_mode = (
+                raw_ws_mode if raw_ws_mode in ("direct", "orchestrated") else "orchestrated"
+            )
+            await host.trigger_pending_initial_turn(
+                project_id,
+                dispatch_mode=initial_dispatch_mode,  # type: ignore[arg-type]
+            )
             try:
                 while True:
                     payload = await websocket.receive_json()
@@ -2422,6 +3281,10 @@ def create_app(
                             continue
 
                         if active_turn_task is not None and not active_turn_task.done():
+                            # 容許上一輪已推播 done、正退出 finally 的極短收尾視窗，避免誤判 turn_in_progress
+                            with suppress(asyncio.TimeoutError, asyncio.CancelledError, Exception):
+                                await asyncio.wait_for(asyncio.shield(active_turn_task), timeout=0.08)
+                        if active_turn_task is not None and not active_turn_task.done():
                             await _safe_send(
                                 {
                                     "type": "error",
@@ -2438,8 +3301,14 @@ def create_app(
                             if isinstance(raw_engine, str) and raw_engine.strip()
                             else None
                         )
+                        raw_dispatch_mode = str(payload.get("dispatch_mode") or "").strip().lower()
+                        dispatch_mode = (
+                            raw_dispatch_mode
+                            if raw_dispatch_mode in ("direct", "orchestrated")
+                            else "orchestrated"
+                        )
                         active_turn_task = asyncio.create_task(
-                            _run_agent_turn(content, preferred_engine)
+                            _run_agent_turn(content, preferred_engine, dispatch_mode)
                         )
                         continue
 
@@ -2530,21 +3399,55 @@ def create_app(
                         return
                     chunk_obj, pause_ms, transition_kind, resolved_slot = item
                     tts_clean_text = _strip_markdown_for_tts(chunk_obj.text)
-                    synth_res = await container.tts_client.synthesize(
-                        TTSSynthesisRequest(
-                            character_id=character_id,
-                            text=tts_clean_text,
-                            emotion=chunk_obj.effective_emotion,
-                            tts_slot=resolved_slot,
-                            format="wav",
-                            stream=False,
-                            temperature=card.voice.temperature,
-                            top_k=card.voice.top_k,
-                            top_p=card.voice.top_p,
-                            speed=card.voice.speed,
-                            target_lufs=card.voice.target_lufs,
-                        )
+                    req = TTSSynthesisRequest(
+                        character_id=character_id,
+                        text=tts_clean_text,
+                        emotion=chunk_obj.effective_emotion,
+                        tts_slot=resolved_slot,
+                        format="wav",
+                        stream=False,
+                        temperature=card.voice.temperature,
+                        top_k=card.voice.top_k,
+                        top_p=card.voice.top_p,
+                        speed=card.voice.speed,
+                        target_lufs=card.voice.target_lufs,
                     )
+
+                    lifecycle = container.tts_lifecycle
+                    container_is_starting = (
+                        lifecycle.lifecycle_managed
+                        and lifecycle.container_state in ("stopped", "starting")
+                    )
+
+                    lifecycle.begin_synthesis()
+                    synth_ok = False
+                    try:
+                        if container_is_starting:
+                            # 容器啟動中：若有備援直接走備援，否則立即以 container_starting 降級
+                            if (
+                                isinstance(container.tts_client, FallbackTTSProvider)
+                                and container.tts_client._fallback.is_enabled
+                            ):
+                                synth_res = await container.tts_client._fallback.synthesize(req)
+                                if not synth_res.ok:
+                                    synth_res = type(synth_res)(
+                                        ok=False,
+                                        failure_reason="container_starting",  # type: ignore[arg-type]
+                                        error_detail="TTS 容器喚醒中，備援合成亦暫時不可用",
+                                    )
+                            else:
+                                from nyx.tts.client import TTSSynthesisResult
+
+                                synth_res = TTSSynthesisResult(
+                                    ok=False,
+                                    failure_reason="container_starting",  # type: ignore[arg-type]
+                                    error_detail="TTS 容器正在喚醒中，稍候就緒後將自動恢復語音",
+                                )
+                        else:
+                            synth_res = await container.tts_client.synthesize(req)
+                        synth_ok = synth_res.ok
+                    finally:
+                        lifecycle.end_synthesis(succeeded=synth_ok, character_id=character_id)
                     if synth_res.ok:
                         cached = container.audio_cache.put(
                             synth_res.audio_bytes,
@@ -2647,7 +3550,7 @@ def create_app(
                 turn_id = f"t_{uuid.uuid4().hex[:8]}"
                 active_turn_id = turn_id
 
-                # 判斷本輪是否預期走 TTS（遵循：請求未關閉 + 角色啟用語音 + TTS 側車在線）
+                # 判斷本輪是否預期走 TTS（遵循：請求未關閉 + 角色啟用語音 + TTS 在線或正觸發喚醒）
                 tts_requested = bool(payload.get("tts", True))
                 tts_expected = False
                 if (
@@ -2656,8 +3559,22 @@ def create_app(
                     and container.tts_client is not None
                     and container.tts_client.is_enabled
                 ):
-                    health = await container.tts_client.check_health()
-                    tts_expected = health.online
+                    if container.tts_lifecycle.lifecycle_managed:
+                        c_state = container.tts_lifecycle.container_state
+                        if c_state == "stopped":
+                            # 嚴禁阻塞 LLM：立即在背景非同步喚醒容器
+                            asyncio.create_task(
+                                container.tts_lifecycle.ensure_started(character_id=character_id)
+                            )
+                            tts_expected = True
+                        elif c_state == "starting":
+                            tts_expected = True
+                        else:
+                            health = await container.tts_client.check_health()
+                            tts_expected = health.online
+                    else:
+                        health = await container.tts_client.check_health()
+                        tts_expected = health.online
 
                 tts_queue: asyncio.Queue[tuple[Any, int, str, str] | None] | None = None
                 if tts_expected:

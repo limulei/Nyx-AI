@@ -1,6 +1,9 @@
 # Nyx AgentHost 與 Herdr 混合調度架構規格書（Milestone A3）
 
-> **文件狀態**：架構定案（v1.0）  
+> [!NOTE]
+> **架構演進備註（2026-12-14）**：本文件記錄 Milestone A3 初期的 Herdr 混合調度設計脈絡，現已作為歷史設計參考保留。Nyx v2 已徹底移除 Herdr、Herdr Bridge、`AGENT_BRIDGE_*` 與 `agent_projects.herdr_workspace_id` / `active_panes_json` 遺留欄位，現行架構已全面收斂為 **Host Ops Bridge（`deploy/nas/ops_bridge.py`）＋ 雙引擎（`ops-pi` + `AGY CLI`）**。最新現行 API 契約請參閱 `docs/API_REFERENCE.md`。
+
+> **文件狀態**：歷史規格存檔（v1.0，已被 v2 雙引擎與 Host Ops Bridge 取代）  
 > **最後更新**：2026-12-04  
 > **適用專案**：`Nyx`（主後端、Web UI、獨立 `agent.db`）、Debian 13 NAS 宿主機（`Herdr Bridge`、`Herdr`、`Codex CLI`、`Pi Agent`、`agy CLI`）  
 > **部署目標**：Debian 13 NAS（i3-8100 / 16GB RAM，本專案 Docker 總預算 6GB：`nyx` 2GB、TTS 與資料蒐集側車錯峰共用 2GB、未來擴充 2GB；宿主機 `Herdr` 與 `Herdr Bridge` 為極輕量原生常駐程序，不佔 Docker 預算）
@@ -43,7 +46,7 @@ flowchart TD
 
     Host <-->|"Docker 內部橋接 + Bearer Token + 白名單 cwd"| Bridge["Debian 宿主機 Herdr Bridge（systemd 輕量常駐）"]
 
-    subgraph HostOS["Debian 13 NAS 宿主機（nyxuser）"]
+    subgraph HostOS["Debian 13 NAS 宿主機（nasadmin）"]
         Bridge <-->|"Local Unix Socket JSON-RPC"| Herdr["Herdr（終端執行座艙）"]
         Herdr --> Codex["Codex CLI（A3a 原生狀態偵測）"]
         Herdr --> Pi["Pi Agent（A3a 原生狀態偵測）"]
@@ -200,12 +203,12 @@ CREATE INDEX IF NOT EXISTS idx_agent_notes_scope_enabled
 
 ### 4.1 部署與安全規範
 
-- **執行位置**：Debian 13 NAS 宿主機（`nyxuser` 使用者、`systemd --user` 或指定 `User=nyxuser` 之系統服務，Python 3.13 標準庫／極輕量 FastAPI，記憶體 < 30MB）。
+- **執行位置**：Debian 13 NAS 宿主機（`nasadmin` 使用者、`systemd --user` 或指定 `User=nasadmin` 之系統服務，Python 3.13 標準庫／極輕量 FastAPI，記憶體 < 30MB）。
 - **網路隔離**：
   - 僅綁定 Docker 內部橋接介面（例如專屬 `agent_bridge` 網段之宿主機閘道 IP，預設埠 `18765`）或掛載專用 Unix Socket（`/run/nyx-agent-bridge/bridge.sock`），**絕不綁定 `0.0.0.0` 或對外暴露**。
 - **驗證與白名單**：
   - 所有非 `/health` 請求必帶 `Authorization: Bearer <AGENT_BRIDGE_TOKEN>`（金鑰僅存 `.env.secrets` 與宿主機受保護環境檔 `chmod 600`，嚴禁入 Git）。
-  - **白名單 `cwd` 清單**（由宿主機設定檔 `BRIDGE_ALLOWED_CWDS` 明確列出，例如 `/srv/docker/compose/nyx,/home/nyxuser/projects`）：所有 `cwd` 必經 `Path.resolve()` 正規化並驗證位於白名單根目錄內，阻擋 `..` 與 symlink 逃逸。
+  - **白名單 `cwd` 清單**（由宿主機設定檔 `BRIDGE_ALLOWED_CWDS` 明確列出，例如 `/srv/docker/compose/nyx,/home/nasadmin/projects`）：所有 `cwd` 必經 `Path.resolve()` 正規化並驗證位於白名單根目錄內，阻擋 `..` 與 symlink 逃逸。
 - **實作前必檢**：於 NAS 安裝 Herdr 後，先執行 `herdr --version` 與 `herdr api schema --json`，以實際版本之 Socket JSON-RPC 方法名稱與回傳欄位為準進行實作對齊。
 
 ### 4.2 Bridge HTTP API 契約

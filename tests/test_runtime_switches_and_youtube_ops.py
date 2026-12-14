@@ -365,7 +365,6 @@ def test_runtime_settings_rest_api_trends_guard_and_capabilities(tmp_path: Path)
         agent_db_path=tmp_path / "agent.db",
         media_dir=tmp_path / "media",
         tts_enabled=False,
-        agent_bridge_url="",
         enable_trend_radar=True,
     )
     collector = _StubTrendCollector()

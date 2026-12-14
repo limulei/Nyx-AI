@@ -1,5 +1,8 @@
 # Nyx 開發規格書：全站 Token 計量、LLM API 熱切換 UI 與開源 API 規範收斂
 
+> [!NOTE]
+> **架構演進備註（2026-12-14）**：本規格書第 3.5 節原針對 `HerdrBridgeClient` / `DisabledWorkerBridge` / `AGENT_BRIDGE_TOKEN` 進行收斂；Nyx v2 已徹底移除 Herdr 舊架構並全面改用 **Host Ops Bridge（`OPS_BRIDGE_TOKEN`）＋ 雙引擎（`ops-pi` + `AGY CLI`）**。
+
 > **版本**：1.1（對齊現有架構與 124 支離線測試契約）  
 > **狀態**：已核准執行
 

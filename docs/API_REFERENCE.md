@@ -19,7 +19,7 @@
 }
 ```
 
-常見錯誤代碼：`INVALID_PAYLOAD`（400）、`INVALID_MODEL_ID`（400）、`CHARACTER_NOT_FOUND`（404）、`MODEL_NOT_FOUND`（404）、`PROFILE_NOT_FOUND`（404）、`PROFILE_ALREADY_EXISTS`（409）、`PROFILE_IN_USE`（409）、`LLM_ROUTER_UNAVAILABLE`（503）、`LIVE2D_STORE_UNAVAILABLE`（503）。
+常見錯誤代碼：`INVALID_PAYLOAD`（400）、`INVALID_MODEL_ID`（400）、`CHARACTER_NOT_FOUND`（404）、`MODEL_NOT_FOUND`（404）、`PROFILE_NOT_FOUND`（404）、`PROFILE_ALREADY_EXISTS`（409）、`PROFILE_IN_USE`（409）、`TTS_CONTAINER_TRANSITIONING`（409）、`LLM_ROUTER_UNAVAILABLE`（503）、`LIVE2D_STORE_UNAVAILABLE`（503）、`TTS_LIFECYCLE_DISABLED`（503）、`OPS_BRIDGE_UNAVAILABLE`（503）、`TTS_CONTAINER_TIMEOUT`（504）。
 
 ---
 
@@ -45,25 +45,38 @@
   },
   "tts": {
     "provider": "gpt_sovits",
-    "fallback_provider": "openai_compat",
+    "fallback_provider": "bibibobo",
     "fallback_active": false,
     "enabled": true,
     "available": true,
     "night_mode_unloaded": false,
+    "lifecycle_managed": true,
+    "container_state": "running",
+    "auto_sleep_sec": 1800,
+    "detail": null
+  },
+  "ops_bridge": {
+    "enabled": true,
+    "available": true,
+    "protocol_version": "1.0",
+    "capabilities": {
+      "docker": ["genie_tts"],
+      "wol": []
+    },
     "detail": null
   },
   "tools": [
     { "name": "queue_youtube_video", "available": true, "missing_reason": null }
   ],
   "agent_host": {
-    "enabled": false,
-    "bridge": "disabled",
+    "enabled": true,
+    "bridge": "ops_bridge",
     "protocol_version": "1.0",
-    "available": false,
-    "herdr_version": "",
-    "active_engines": [],
+    "available": true,
+    "dual_engine_enabled": true,
+    "active_engines": ["pi", "agy"],
     "engine_specs": [],
-    "detail": "尚未設定 AGENT_BRIDGE_URL"
+    "detail": null
   },
   "runtime": {
     "trend_radar_enabled": true,
@@ -173,39 +186,91 @@
 
 ---
 
-## 五、TTS 語音合成介面
+## 五、TTS 語音合成與容器生命週期介面
 
-支援主供應商 `gpt_sovits`（對齊官方 RVC-Boss/GPT-SoVITS `api_v2.py`）／`genie`／`openai_compat`／`disabled`，以及 `TTS_FALLBACK_PROVIDER=openai_compat|disabled` 自動無縫備援。
+支援主供應商 `bibibobo`（內建零依賴低消耗）／`gpt_sovits`（對齊官方 RVC-Boss/GPT-SoVITS `api_v2.py`）／`genie`／`openai_compat`／`disabled`，以及 `TTS_FALLBACK_PROVIDER=bibibobo|openai_compat|disabled` 自動無縫備援。搭配 Host Ops Bridge（`OPS_BRIDGE_URL` + `TTS_LIFECYCLE_MODE=ops_bridge`）可對白名單 TTS 容器進行按需喚醒與閒置自動休眠。
 
-- `GET /api/tts/status?force=false`：回傳即時在線狀態、主備援狀態與短效音訊快取用量：
+- `GET /api/tts/status?force=false`：回傳即時在線狀態、主備援狀態、容器生命週期狀態與短效音訊快取用量：
   ```json
   {
-    "provider": "gpt_sovits",
-    "fallback_provider": "openai_compat",
+    "provider": "genie",
+    "fallback_provider": "bibibobo",
     "fallback_active": false,
     "enabled": true,
     "online": true,
     "night_mode_unloaded": false,
     "loaded_character_id": "kuro",
+    "lifecycle_managed": true,
+    "container_state": "running",
+    "last_active_at": "2026-12-08T15:30:00+00:00",
+    "auto_sleep_sec": 1800,
+    "startup_error": null,
     "cache_items": 2,
     "cache_bytes": 96400
   }
   ```
-- `POST /api/tts/preload/{character_id}`：切換角色時靜默預熱 TTS 權重（GPT-SoVITS 具備權重路徑去重與 Zero-Shot 支援；失敗或離線絕不報 500）。
+- `POST /api/tts/power?wait=false&timeout=30`：透過 Host Ops Bridge 控制 TTS 容器開機／休眠／重啟。
+  - **Request JSON**：`{ "action": "start" | "stop" | "restart" }`
+  - **Response**：`wait=false`（預設）非同步回傳 `202 Accepted`（含 `action`、`container_state`、`lifecycle` 與 `tts` 快照）；`wait=true` 等待就緒後回傳 `200 OK`。
+  - **錯誤代碼**：`400 INVALID_PAYLOAD`、`409 TTS_CONTAINER_TRANSITIONING`、`503 TTS_LIFECYCLE_DISABLED`、`503 OPS_BRIDGE_UNAVAILABLE`、`504 TTS_CONTAINER_TIMEOUT`。
+- `POST /api/tts/preload/{character_id}`：切換角色時靜默預熱 TTS 權重；若啟用生命週期管理且容器為 `stopped`，將於背景非同步觸發喚醒並回傳 `status: "starting"`（失敗或離線絕不報 500）。
 - `GET /api/tts/audio/{audio_id}`：抓取短效記憶體快取音訊（預設 TTL 60 秒，附 `X-Audio-Duration-Ms` 標頭）。
+- **冷啟動降級**：`WS /ws/chat/{character_id}` 收到 `tts: true` 且容器處於 `stopped`/`starting` 時不阻塞 LLM 串流，背景非同步喚醒容器；啟動期間優先走 `TTS_FALLBACK_PROVIDER`，若無備援則發出 `tts_fallback` 且 `reason: "container_starting"`。
 
 ---
 
-## 六、AgentHost / Herdr Bridge 介面（`data/agent.db`）
+## 六、AgentHost 與雙引擎調度介面（`data/agent.db`）
 
-- `GET /api/agent/status`：查詢 AgentHost、Herdr Bridge 健康狀態、支援引擎與白名單 `cwd` 清單。
+- `GET /api/agent/status`：查詢 AgentHost、Host Ops Bridge 健康狀態、雙引擎啟用狀態、支援引擎（`pi` / `agy`）與白名單 `cwd` 清單。
 - `GET /api/agent/projects`：列出所有項目（可依狀態分組：待審批／進行中／已完成）。
 - `POST /api/agent/projects`：建立新項目（`{ "title": "...", "cwd": "/path/to/repo", "initial_message": "..." }`）。
 - `GET /api/agent/projects/{project_id}`：取得項目詳情、歷史訊息與派工任務清單。
-- `PATCH /api/agent/projects/{project_id}`：更新標題或封存項目（設為 `archived` 會自動回收對應 Workspace）。
-- `POST /api/agent/jobs/{job_id}/decision`：提交網頁端雙層審批決策（`{ "decision": "approved"|"rejected"|"manual_input", "note": "..." }`）。
+- `PATCH /api/agent/projects/{project_id}`：更新標題或封存／解封項目（`open` / `archived`）。
+- `DELETE /api/agent/projects/{project_id}`：永久刪除指定項目，中止進行中任務並透過外鍵級聯清除其對話訊息與派工紀錄。
+- `POST /api/agent/jobs/{job_id}/decision`：提交網頁端高風險審批決策（`{ "decision": "approved"|"rejected"|"manual_input", "note": "..." }`）。
 - `POST /api/agent/jobs/{job_id}/cancel`：中止執行中或等待中的派工任務。
 - `GET /api/agent/notes` / `POST /api/agent/notes` / `PATCH /api/agent/notes/{note_id}` / `DELETE /api/agent/notes/{note_id}`：管理跨項目技術備忘（`agent_notes`）。
 - `WS /ws/agent/{project_id}`：Agent 項目聊天室即時串流端點：
-  - **Client → Server**：`{ "type": "message", "content": "...", "preferred_engine": "codex"|"pi" }`、`{ "type": "cancel" }`、`{ "type": "ping" }`。
-  - **Server → Client**：`chunk`、`job_update`、`approval_request`（含高風險原因、指令預覽與 `workspace_id`/`pane_id` SSH 接管資訊）、`done`、`cancelled`、`error`。
+  - **Client → Server**：`{ "type": "message", "content": "...", "preferred_engine": "pi"|"agy", "dispatch_mode": "direct"|"orchestrated" }`、`{ "type": "cancel" }`、`{ "type": "ping" }`。
+  - **Server → Client**：`chunk`、`job_update`、`approval_request`（含高風險原因與指令預覽）、`done`、`cancelled`、`error`。
+
+---
+
+## 七、Ops 維運控制端點（純控制面 WOL，不入腦、不入庫）
+
+> **設計邊界**：以下端點為純硬體電源控制面操作，**嚴禁註冊為任何 LLM Tool**（絕不出現在 `/api/capabilities` 的 `tools` 清單或 System Prompt），亦**絕不寫入**任何角色對話視窗、長期記憶（`nyx.db`）、`data/agent.db` 或 `data/llm_ops.db`。所有回應與日誌嚴禁輸出真實 MAC 位址、區網 IP、廣播網段或探測 Port，對外僅暴露邏輯別名 `device_id` 與顯示名稱 `display_name`。
+
+- `GET /api/ops/wol/devices`：取得宿主機 Ops Bridge 白名單內網喚醒裝置清單。
+  - 若尚未設定 `OPS_BRIDGE_URL`、Bridge 離線或未啟用 `wol` 模組，優雅回傳 `200 OK` 與 `{ "enabled": false, "available": false, "devices": [] }`（不報 500）。
+  - 啟用時回傳：
+    ```json
+    {
+      "enabled": true,
+      "available": true,
+      "devices": [
+        {
+          "device_id": "desktop",
+          "display_name": "Main PC",
+          "probe_configured": true,
+          "cooldown_sec": 10
+        }
+      ]
+    }
+    ```
+- `GET /api/ops/wol/{device_id}/status?force=false`：查詢指定裝置的 TCP 在線狀態與喚醒冷卻剩餘秒數（預設 3 秒記憶體快取，`force=true` 強制即時探測）。
+  - **Response `200 OK`**：`{ "device_id": "desktop", "display_name": "Main PC", "state": "online"|"offline"|"unknown", "checked_at": "...", "last_wake_at": null, "cooldown_remaining_sec": 0 }`
+- `POST /api/ops/wol/{device_id}/wake`：透過宿主機 Ops Bridge 發送標準 102-byte UDP Magic Packet 喚醒目標裝置。
+  - **Response `202 Accepted`**：`{ "device_id": "desktop", "accepted": true, "sent_at": "...", "cooldown_sec": 10 }`
+- **統一錯誤代碼**：`503 OPS_BRIDGE_DISABLED`、`503 OPS_BRIDGE_UNAVAILABLE`、`503 WOL_DISABLED`、`404 DEVICE_NOT_FOUND`、`429 WOL_COOLDOWN_ACTIVE`（附 `error.cooldown_remaining_sec` 與 `Retry-After` 標頭）、`502 WOL_SEND_FAILED`。
+- **宿主機安全設定方式**：於 Debian NAS 本機／SSH 執行 `python3 deploy/nas/ops_bridge.py --add-wol` 即可透過互動精靈偵測實體網卡並自動算出 `broadcast_ip`、驗證 MAC、測試探測 Port 並以 `chmod 600` 寫入受 `.gitignore` 保護的本機 `deploy/nas/ops_bridge.config.json`。
+
+### Host Ops Bridge 宿主機雙引擎代跑端點（`POST /v1/agent/exec`）
+
+> 供 Docker 容器內的 `OpsPiRunner` / `AgyCliRunner` 於設定 `OPS_BRIDGE_URL` 時，透過受白名單限制的結構化介面於 Debian NAS 宿主機代跑 `ops-pi`（`/home/nasadmin/.npm-global/bin/pi`）與 `agy`（`/home/nasadmin/.local/bin/agy`）。
+
+- **Request Body**：`{ "engine": "pi"|"agy", "prompt": "...", "cwd": "/srv/docker/compose/nyx", "timeout_sec": 300, "pi_mode": "rpc"|"json", "agy_profile": "readonly_diag"|"proposal_diff" }`
+- **白名單與參數護欄**：
+  - `cwd` 強制經 `Path.resolve()` 驗證須位於宿主機白名單（`agent_exec.allowed_cwds`，未設時沿用 `allowed_compose_roots`）內且為現存目錄。
+  - `ops-pi` 強制掛載宿主機唯讀攔截擴充（`ops_pi_readonly_extension.mjs`），不允許呼叫端指定任意命令列或覆寫執行檔路徑。
+  - `agy` 對齊 NAS 實機支援參數（無 `--profile`）：`readonly_diag` 對應 `--mode plan --sandbox`、`proposal_diff` 對應 `--mode plan`（`browser_agent` 預留 Phase 4，禁止透過 `/v1/agent/exec` 執行）。
+- **Response `200 OK`**：`{ "ok": true, "engine": "pi"|"agy", "cwd": "...", "exit_code": 0, "stdout": "...", "stderr": "...", "mode": "..." }`（`stdout`/`stderr` 皆經宿主機機密脫敏）。

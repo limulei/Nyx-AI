@@ -16,6 +16,7 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+import json
 from typing import Any
 
 from nyx.llm.ops_db import LLMOpsDatabase
@@ -23,6 +24,21 @@ from nyx.llm.ops_db import LLMOpsDatabase
 KEY_TREND_RADAR_ENABLED = "trend_radar_enabled"
 KEY_STANDBY_MODE_ENABLED = "standby_mode_enabled"
 KEY_STANDBY_STARTED_AT = "standby_started_at"
+KEY_AGY_MODEL = "agy_model"
+KEY_AGY_EFFORT = "agy_effort"
+KEY_TTS_CONFIG_OVERRIDES = "tts_config_overrides"
+
+ALLOWED_TTS_OVERRIDE_KEYS: frozenset[str] = frozenset({
+    "tts_enabled",
+    "tts_provider",
+    "tts_fallback_provider",
+    "tts_base_url",
+    "tts_openai_base_url",
+    "tts_openai_model",
+    "tts_openai_voice",
+})
+
+ALLOWED_AGY_EFFORTS: frozenset[str] = frozenset({"", "none", "low", "medium", "high", "xhigh", "max"})
 
 MemoryShiftCallback = Callable[[timedelta, datetime], Awaitable[int]]
 
@@ -53,12 +69,16 @@ class RuntimeSettingsSnapshot:
     standby_mode_enabled: bool
     standby_started_at: str | None
     updated_at: str
+    agy_model: str = ""
+    agy_effort: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "trend_radar_enabled": self.trend_radar_enabled,
             "standby_mode_enabled": self.standby_mode_enabled,
             "standby_started_at": self.standby_started_at or None,
+            "agy_model": self.agy_model,
+            "agy_effort": self.agy_effort,
             "updated_at": self.updated_at,
         }
 
@@ -72,16 +92,24 @@ class RuntimeSettingsStore:
         *,
         default_trend_radar_enabled: bool = True,
         default_standby_mode_enabled: bool = False,
+        default_agy_model: str = "",
+        default_agy_effort: str = "",
         on_standby_resume: MemoryShiftCallback | None = None,
     ) -> None:
         self._db = db
         self._default_trend_radar_enabled = bool(default_trend_radar_enabled)
         self._default_standby_mode_enabled = bool(default_standby_mode_enabled)
+        self._default_agy_model = str(default_agy_model or "").strip()
+        eff = str(default_agy_effort or "").strip().lower()
+        self._default_agy_effort = eff if eff in ALLOWED_AGY_EFFORTS else ""
         self._on_standby_resume = on_standby_resume
+        self._tts_overrides: dict[str, Any] = {}
         self._snapshot = RuntimeSettingsSnapshot(
             trend_radar_enabled=self._default_trend_radar_enabled,
             standby_mode_enabled=self._default_standby_mode_enabled,
             standby_started_at=None,
+            agy_model=self._default_agy_model,
+            agy_effort=self._default_agy_effort,
             updated_at=_normalize_utc(None).isoformat(),
         )
 
@@ -117,6 +145,12 @@ class RuntimeSettingsStore:
             started_val = now_iso if _parse_bool(kv[KEY_STANDBY_MODE_ENABLED], default=False) else ""
             kv[KEY_STANDBY_STARTED_AT] = started_val
             to_seed.append((KEY_STANDBY_STARTED_AT, started_val, now_iso))
+        if KEY_AGY_MODEL not in kv:
+            kv[KEY_AGY_MODEL] = self._default_agy_model
+            to_seed.append((KEY_AGY_MODEL, self._default_agy_model, now_iso))
+        if KEY_AGY_EFFORT not in kv:
+            kv[KEY_AGY_EFFORT] = self._default_agy_effort
+            to_seed.append((KEY_AGY_EFFORT, self._default_agy_effort, now_iso))
 
         if to_seed:
             await conn.executemany(
@@ -126,6 +160,19 @@ class RuntimeSettingsStore:
             await conn.commit()
 
         started_raw = kv.get(KEY_STANDBY_STARTED_AT, "").strip()
+        raw_effort = kv.get(KEY_AGY_EFFORT, "").strip().lower()
+        raw_tts_overrides = kv.get(KEY_TTS_CONFIG_OVERRIDES, "").strip()
+        parsed_tts: dict[str, Any] = {}
+        if raw_tts_overrides:
+            try:
+                loaded = json.loads(raw_tts_overrides)
+                if isinstance(loaded, dict):
+                    parsed_tts = {
+                        k: v for k, v in loaded.items() if k in ALLOWED_TTS_OVERRIDE_KEYS
+                    }
+            except json.JSONDecodeError:
+                parsed_tts = {}
+        self._tts_overrides = parsed_tts
         self._snapshot = RuntimeSettingsSnapshot(
             trend_radar_enabled=_parse_bool(
                 kv.get(KEY_TREND_RADAR_ENABLED),
@@ -136,6 +183,8 @@ class RuntimeSettingsStore:
                 default=self._default_standby_mode_enabled,
             ),
             standby_started_at=started_raw or None,
+            agy_model=kv.get(KEY_AGY_MODEL, "").strip(),
+            agy_effort=raw_effort if raw_effort in ALLOWED_AGY_EFFORTS else "",
             updated_at=latest_updated,
         )
         return self._snapshot
@@ -145,6 +194,8 @@ class RuntimeSettingsStore:
         *,
         trend_radar_enabled: bool | None = None,
         standby_mode_enabled: bool | None = None,
+        agy_model: str | None = None,
+        agy_effort: str | None = None,
         now: datetime | None = None,
     ) -> dict[str, Any]:
         """更新執行期開關並持久化；解除掛機時觸發核心記憶時間平移並清空 `standby_started_at`。"""
@@ -155,6 +206,14 @@ class RuntimeSettingsStore:
         next_trend = prev.trend_radar_enabled if trend_radar_enabled is None else bool(trend_radar_enabled)
         next_standby = prev.standby_mode_enabled if standby_mode_enabled is None else bool(standby_mode_enabled)
         next_started_at = prev.standby_started_at
+        next_agy_model = prev.agy_model if agy_model is None else str(agy_model).strip()
+        if agy_effort is None:
+            next_agy_effort = prev.agy_effort
+        else:
+            cleaned_eff = str(agy_effort).strip().lower()
+            if cleaned_eff not in ALLOWED_AGY_EFFORTS:
+                raise ValueError(f"不支援的 agy_effort：{agy_effort}")
+            next_agy_effort = cleaned_eff
         compensated_count = 0
         compensated_seconds = 0.0
 
@@ -190,6 +249,8 @@ class RuntimeSettingsStore:
                 (KEY_TREND_RADAR_ENABLED, "true" if next_trend else "false", now_iso),
                 (KEY_STANDBY_MODE_ENABLED, "true" if next_standby else "false", now_iso),
                 (KEY_STANDBY_STARTED_AT, next_started_at or "", now_iso),
+                (KEY_AGY_MODEL, next_agy_model, now_iso),
+                (KEY_AGY_EFFORT, next_agy_effort, now_iso),
             ],
         )
         await conn.commit()
@@ -198,9 +259,42 @@ class RuntimeSettingsStore:
             trend_radar_enabled=next_trend,
             standby_mode_enabled=next_standby,
             standby_started_at=next_started_at,
+            agy_model=next_agy_model,
+            agy_effort=next_agy_effort,
             updated_at=now_iso,
         )
         result = self._snapshot.to_dict()
         result["compensated_memories"] = compensated_count
         result["compensated_seconds"] = round(compensated_seconds, 2)
         return result
+
+    def get_tts_overrides(self) -> dict[str, Any]:
+        """取得已持久化的 TTS 執行期覆寫設定（若尚未透過 UI 儲存則回傳空字典）。"""
+        return dict(self._tts_overrides)
+
+    async def save_tts_overrides(
+        self,
+        overrides: dict[str, Any],
+        *,
+        now: datetime | None = None,
+    ) -> dict[str, Any]:
+        """將 TTS 主／備援與端點設定持久化至 `runtime_settings`，確保重啟後不重置。"""
+        now_iso = _normalize_utc(now).isoformat()
+        cleaned = {
+            k: v for k, v in overrides.items() if k in ALLOWED_TTS_OVERRIDE_KEYS
+        }
+        payload_json = json.dumps(cleaned, ensure_ascii=False, separators=(",", ":"))
+        conn = self._db.connection
+        await conn.execute(
+            """
+            INSERT INTO runtime_settings (key, value, updated_at)
+            VALUES (?, ?, ?)
+            ON CONFLICT(key) DO UPDATE SET
+                value = excluded.value,
+                updated_at = excluded.updated_at
+            """,
+            (KEY_TTS_CONFIG_OVERRIDES, payload_json, now_iso),
+        )
+        await conn.commit()
+        self._tts_overrides = cleaned
+        return dict(cleaned)

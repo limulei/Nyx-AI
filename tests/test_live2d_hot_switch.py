@@ -56,7 +56,6 @@ def _build_settings(tmp_path: Path) -> Settings:
         agent_db_path=tmp_path / "agent.db",
         media_dir=tmp_path / "media",
         tts_enabled=False,
-        agent_bridge_url="",
         enable_web_tools=False,
         enable_nas_tools=False,
     )

@@ -264,12 +264,17 @@ async def test_web_and_daily_tools_including_ssrf_guard(tmp_path: Path) -> None:
         with pytest.raises(ValueError):
             validate_public_http_url(bad_url)
 
-    # 2. 輕量 HTML 正文抽取（剔除 script/style/nav）
+    # 2. 輕量 HTML 正文抽取（剔除 script/style/nav；正文長度需達 150 字以上方視為正常文章）
     sample_html = """
     <html><head><title>測試新聞標題</title><style>.x{color:red}</style></head>
     <body>
       <nav>首頁 登入 會員</nav>
-      <article><h1>重點來了</h1><p>Python 3.13 在輕量 NAS 上表現非常穩定。</p></article>
+      <article>
+        <h1>重點來了</h1>
+        <p>Python 3.13 在輕量 NAS 上表現非常穩定，搭配 FastAPI 與 SQLite WAL 模式及 FTS5 全文檢索，
+        能在低記憶體預算內順暢承載多角色對話、短期記憶滾動摘要、長期核心記憶生命週期管理以及每日錯峰背景排程，
+        完全不需要額外引入重型向量資料庫或分散式任務佇列，對於長期 24 小時運作的個人家用伺服器來說非常理想。</p>
+      </article>
       <script>alert('evil')</script>
     </body></html>
     """
