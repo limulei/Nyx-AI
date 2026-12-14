@@ -170,6 +170,7 @@ uv run pytest -v
 
 - **架構學習自**：[Code-Amadeus/Amadeus](https://github.com/Code-Amadeus/Amadeus)
 - **低開銷 TTS 串流範本**：[High-Logic/Genie-TTS](https://github.com/High-Logic/Genie-TTS)
+- **零依賴低消耗備援語音引擎（`bibibobo`）**：[hakihakii/bibibobo](https://github.com/hakihakii/bibibobo)（MIT License）
 - **Live2D 編輯**：[getzipzi/zipzi-2d](https://github.com/getzipzi/zipzi-2d)
 
 > 本專案皆由 **Gemini** 生成，哈極米極其極其好用！
@@ -178,4 +179,4 @@ uv run pytest -v
 
 ## 授權條款
 
-本專案採 [MIT License](LICENSE) 釋出。請注意：第三方 Live2D Cubism SDK Core（`live2dcubismcore.min.js`）不包含於開源再散佈範圍內，使用時請遵守 Live2D Inc. 之專有授權條款。
+本專案採 [MIT License](LICENSE) 釋出。內建之 `bibibobo` 語音合成引擎（`src/nyx/tts/bibibobo.py` 與 `static/kuro_voice_designer.html`）改寫自 [hakihakii/bibibobo](https://github.com/hakihakii/bibibobo)（MIT License），並已依 MIT 協議於原始碼檔頭完整保留其版權與授權聲明。請注意：第三方 Live2D Cubism SDK Core（`live2dcubismcore.min.js`）不包含於開源再散佈範圍內，使用時請遵守 Live2D Inc. 之專有授權條款。

@@ -170,6 +170,7 @@ Please help me deploy and verify the Nyx project in this workspace by following 
 
 - **Architecture Inspiration**: [Code-Amadeus/Amadeus](https://github.com/Code-Amadeus/Amadeus)
 - **Low-Overhead TTS Streaming Reference**: [High-Logic/Genie-TTS](https://github.com/High-Logic/Genie-TTS)
+- **Zero-Dependency Fallback Voice Synthesis (`bibibobo`)**: [hakihakii/bibibobo](https://github.com/hakihakii/bibibobo) (MIT License)
 - **Live2D Editing**: [getzipzi/zipzi-2d](https://github.com/getzipzi/zipzi-2d)
 
 > This entire project was generated with **Gemini** — Hajimi (Gemini) is insanely awesome!
@@ -178,4 +179,4 @@ Please help me deploy and verify the Nyx project in this workspace by following 
 
 ## License
 
-Released under the [MIT License](LICENSE). Note that third-party Live2D Cubism SDK Core (`live2dcubismcore.min.js`) is not redistributed and remains subject to Live2D Inc.'s proprietary license.
+Released under the [MIT License](LICENSE). The built-in `bibibobo` voice synthesis engine (`src/nyx/tts/bibibobo.py` and `static/kuro_voice_designer.html`) is adapted from [hakihakii/bibibobo](https://github.com/hakihakii/bibibobo) under the MIT License, with its copyright and permission notice preserved in the source files. Note that third-party Live2D Cubism SDK Core (`live2dcubismcore.min.js`) is not redistributed and remains subject to Live2D Inc.'s proprietary license.

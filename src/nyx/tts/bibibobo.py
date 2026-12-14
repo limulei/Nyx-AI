@@ -1,8 +1,29 @@
 """bibibobo 純 Python 零依賴語音合成引擎與角色音色綁定管理。
 
-改寫自 D:\\CODE\\TTS\\bibibobo\\bibibobo.js 核心演算法：
+改寫自 hakihakii/bibibobo（https://github.com/hakihakii/bibibobo）之 `bibibobo.js` 核心演算法：
 鋸齒波 (polyBLEP) → 雙帶通共振峰濾波器 → 按字哈希音高與口型 → 標點語氣 → 16-bit WAV。
 作為 Nyx 的超輕量低消耗 TTS 供應商與備援方案，零外部依賴、免側車即可即時發聲。
+
+Upstream Attribution & License (MIT License):
+Copyright (c) hakihakii (https://github.com/hakihakii/bibibobo)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 """
 
 from __future__ import annotations
